@@ -52,7 +52,7 @@ com.kimdev.petmap
 ### 요구 사항
 - Android Studio (최신 버전 권장) — 빌드 툴체인 **AGP 9.x / Gradle 9.6.1**
 - JDK 17+ (Gradle 실행용, 바이트코드는 Java 11 타깃)
-- minSdk 24 / targetSdk 36 / compileSdk 37
+- minSdk 24 / targetSdk 37 / compileSdk 37
 
 ### 1. 클론
 ```bash

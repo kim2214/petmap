@@ -17,7 +17,7 @@ android {
     defaultConfig {
         // 프로필 수집은 API 28+ (루팅) 또는 API 33+ (일반 기기·에뮬레이터)에서만 가능
         minSdk = 28
-        targetSdk = 36
+        targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

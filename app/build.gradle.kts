@@ -35,13 +35,13 @@ val hasReleaseKeystore = keystoreProps.getProperty("storeFile").let { storeFile 
 
 android {
     namespace = "com.kimdev.petmap"
-    // 37: lifecycle 2.11·hilt-navigation-compose 1.4 등이 요구. targetSdk 는 별개(런타임 동작 불변).
+    // 37: lifecycle 2.11·hilt-navigation-compose 1.4 등이 요구.
     compileSdk = 37
 
     defaultConfig {
         applicationId = "com.kimdev.petmap"
         minSdk = 24
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 13
         versionName = "1.10.1"
 
