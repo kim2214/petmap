@@ -71,6 +71,7 @@ import com.kimdev.petmap.data.local.FontScale
 import com.kimdev.petmap.data.local.ThemeMode
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.util.Locale
 
 /** 테마 모드 표시 라벨 (data enum → UI 문자열). */
 @get:StringRes
@@ -217,8 +218,8 @@ fun SettingsScreen(
                 Icons.Filled.Update,
                 stringResource(R.string.settings_data_updated),
                 subtitle = dataInfo?.let { info ->
-                    val count = "%,d".format(info.placeCount)
-                    val date = info.dataDate?.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
+                    val count = "%,d".format(Locale.KOREA, info.placeCount)
+                    val date = info.dataDate?.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.KOREA))
                     if (date != null) stringResource(R.string.settings_data_updated_format, date, count)
                     else stringResource(R.string.settings_data_count_format, count)
                 } ?: stringResource(
