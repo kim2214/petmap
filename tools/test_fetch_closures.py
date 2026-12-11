@@ -33,6 +33,14 @@ class ClosedRowsTest(unittest.TestCase):
         rows = fc.closed_rows([src("행복동물병원", "폐업"), src("행복동물병원", "영업/정상", x=X + 5000)], "HOSPITAL")
         self.assertEqual(len(rows), 1)
 
+    def test_reopened_without_source_coordinates_uses_geocoded_position(self):
+        # 재허가 기록의 좌표가 비어 있어도 주소 지오코딩 위치가 같은 자리면 폐업으로 보지 않는다
+        lat, lng = fc.lo.tm5174_to_wgs84(X, Y)
+        reopened = dict(src("행복동물병원", "영업/정상", x="", y=""), 관리번호="N1")
+        rows_ = [src("행복동물병원", "폐업"), reopened]
+        self.assertEqual(len(fc.closed_rows(rows_, "HOSPITAL")), 1)
+        self.assertEqual(fc.closed_rows(rows_, "HOSPITAL", located={"N1": (lat, lng)}), [])
+
     def test_suspended_is_not_closed(self):
         self.assertEqual(fc.closed_rows([src("행복동물병원", "휴업")], "HOSPITAL"), [])
         self.assertEqual(len(fc.closed_rows([src("행복동물병원", "취소/말소/만료/정지/중지")], "HOSPITAL")), 1)

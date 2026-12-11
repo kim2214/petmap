@@ -196,6 +196,45 @@ def save_cache(cache, path):
     os.replace(tmp, path)
 
 
+def load_cache(path):
+    return json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
+
+
+def fill_cache(queries, cache, cache_path, geocoder=None):
+    """queries 중 캐시에 없는 주소만 지오코딩해 cache 를 채우고 저장한다. 일시 오류 건수를 돌려준다.
+
+    결과 없음은 None 으로 캐시해 다시 묻지 않고, 일시 오류(TRANSIENT)는 캐시하지 않아 다음 실행에서 재시도한다.
+    fetch_hospitals.py(좌표 없는 인허가 건)도 같은 캐시 파일을 함께 쓴다.
+    """
+    pending = list(dict.fromkeys(q for q in queries if q and q not in cache))
+    if not pending:
+        return 0
+    geocoder = geocoder or Geocoder(read_props())
+    print(f"  지오코딩 {len(pending)}건 ({'+'.join(n for n, _ in geocoder.providers)}) …")
+    transient = 0
+    for i, q in enumerate(pending, 1):
+        hit = geocoder.geocode(q)
+        if hit is TRANSIENT:
+            transient += 1
+        else:
+            cache[q] = list(hit) if hit else None
+        if i % 100 == 0 or i == len(pending):
+            save_cache(cache, cache_path)
+            print(f"    {i}/{len(pending)}")
+        time.sleep(0.05)
+    if transient:
+        print(f"  ! 일시 오류 {transient}건은 캐시하지 않음 — 다시 실행하면 그 주소만 재시도한다")
+    return transient
+
+
+def has_geocoding_key(props=None):
+    props = read_props() if props is None else props
+    env = os.environ
+    naver = (env.get("NAVER_CLIENT_ID") or props.get("naver.map.clientId")) and \
+            (env.get("NAVER_CLIENT_SECRET") or props.get("naver.map.clientSecret"))
+    return bool(naver or env.get("KAKAO_REST_API_KEY") or props.get("kakao.restApiKey"))
+
+
 def main():
     args = sys.argv[1:]
     opts = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in args if a.startswith("--") and "=" in a}
@@ -212,27 +251,9 @@ def main():
     print(f"  업소 {len(rows)}건 (업종: " + ", ".join(
         f"{t} {n}" for t, n in sorted(__import__('collections').Counter(r['type'] for r in rows).items())) + ")")
 
-    cache = json.load(open(cache_path, encoding="utf-8")) if os.path.exists(cache_path) else {}
-    geocoder = None
-    pending = [r for r in rows if clean_address(r["addr"]) not in cache]
-    if pending:
-        geocoder = Geocoder(read_props())
-        print(f"  지오코딩 {len(pending)}건 ({'+'.join(n for n, _ in geocoder.providers)}) …")
+    cache = load_cache(cache_path)
+    fill_cache([clean_address(r["addr"]) for r in rows], cache, cache_path)
     today = time.strftime("%Y-%m-%d")
-    transient = 0
-    for i, r in enumerate(pending, 1):
-        q = clean_address(r["addr"])
-        hit = geocoder.geocode(q)
-        if hit is TRANSIENT:
-            transient += 1
-        else:
-            cache[q] = list(hit) if hit else None
-        if i % 100 == 0 or i == len(pending):
-            save_cache(cache, cache_path)
-            print(f"    {i}/{len(pending)}")
-        time.sleep(0.05)
-    if transient:
-        print(f"  ! 일시 오류 {transient}건은 캐시하지 않음 — 다시 실행하면 그 주소만 재시도한다")
 
     written = missed = 0
     with open(out_path, "w", encoding="utf-8-sig", newline="") as fh:

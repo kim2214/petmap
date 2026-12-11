@@ -58,5 +58,55 @@ class ToRowsTest(unittest.TestCase):
         self.assertEqual(rows[0]["도로명주소"], "서울특별시 종로구 통인동 1")
 
 
+class GeocodeMissingTest(unittest.TestCase):
+    """원본 좌표가 빈 영업 중 사업장을 주소 지오코딩으로 살리는 경로."""
+    HIT = [37.5790, 126.9712, "서울특별시 종로구 자하문로 35-3", "서울특별시 종로구 통인동 1"]
+
+    def src(self, **kw):
+        row = {"관리번호": "A1", "영업상태명": "영업/정상", "사업장명": "테스트동물병원", "좌표정보(X)": "",
+               "좌표정보(Y)": "", "도로명주소": "서울특별시 종로구 자하문로 35-3, 2층 (통인동)",
+               "지번주소": "서울특별시 종로구 통인동 1 1통3반 통인빌딩 201호", "전화번호": "", "최종수정시점": ""}
+        row.update(kw)
+        return row
+
+    def locate(self, rows, answers):
+        cache, asked = {}, []
+
+        def fill(queries):
+            for q in queries:
+                asked.append(q)
+                cache[q] = answers.get(q)
+        located, missing = f.locate_missing(rows, cache, fill)
+        return located, missing, asked
+
+    def test_queries_drop_floor_and_building_detail(self):
+        self.assertEqual(f.geocode_queries(self.src()),
+                         ["서울특별시 종로구 자하문로 35-3", "서울특별시 종로구 통인동 1"])
+
+    def test_geocoded_row_is_kept_with_source_address(self):
+        src = self.src()
+        located, missing, asked = self.locate([src], {"서울특별시 종로구 자하문로 35-3": self.HIT})
+        self.assertEqual((missing, asked), (1, ["서울특별시 종로구 자하문로 35-3"]))
+        rows, _, skipped_coord = f.to_rows([src], located=located)
+        self.assertEqual((len(rows), skipped_coord), (1, 0))
+        self.assertEqual(rows[0]["위도"], "37.5790000")
+        self.assertEqual(rows[0]["도로명주소"], src["도로명주소"])
+
+    def test_lot_address_is_asked_only_when_road_address_misses(self):
+        located, _, asked = self.locate([self.src()], {"서울특별시 종로구 통인동 1": self.HIT})
+        self.assertEqual(asked, ["서울특별시 종로구 자하문로 35-3", "서울특별시 종로구 통인동 1"])
+        self.assertIn("A1", located)
+
+    def test_result_in_another_district_is_rejected(self):
+        wrong = [35.1, 129.0, "부산광역시 중구 자하문로 35", "부산광역시 중구 남포동 1"]
+        located, _, _ = self.locate([self.src(지번주소="")], {"서울특별시 종로구 자하문로 35-3": wrong})
+        self.assertEqual(located, {})
+
+    def test_rows_with_coordinates_or_closed_are_not_asked(self):
+        rows = [self.src(**{"좌표정보(X)": "197383.1975", "좌표정보(Y)": "452972.1186"}), self.src(영업상태명="폐업")]
+        located, missing, asked = self.locate(rows, {})
+        self.assertEqual((located, missing, asked), ({}, 0, []))
+
+
 if __name__ == "__main__":
     unittest.main()

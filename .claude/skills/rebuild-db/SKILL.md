@@ -9,6 +9,13 @@ description: 공공데이터 CSV로 프리빌트 Room DB(app/src/main/assets/pet
 **DB 파일의 스키마·인덱스·`room_master_table`(identity_hash)·`user_version`이 앱의 Room 스키마와
 정확히 일치해야** 첫 실행이 크래시 없이 로드된다. `tools/build_db.py`가 이를 재현한다.
 
+## 데이터만 갱신할 때 (스키마 변경 없음)
+
+`python3 tools/refresh_data.py --dry-run` 으로 바뀌는 내용을 보고, `python3 tools/refresh_data.py [--publish]` 로 반영한다.
+아래 절차의 1(인허가·음식점 내려받기)·3(빌드)·4(verify_db·tools 테스트)를 순서대로 돌리고 지금 에셋과 비교한다
+(변화 없으면 에셋 유지, 급감하면 중단). 기본 데이터셋은 `tools/data/pet.csv`·`act.csv`. 커밋·푸시·기기 확인은 직접 한다.
+이미 게시한 기준일과 같은 날 다시 게시하려면 `--data-date` 를 더 늦은 날짜로 줘야 기존 설치에 전달된다.
+
 ## 재생성 절차
 
 1. 새 CSV 확보 — [공공데이터포털](https://www.data.go.kr) "전국 반려동물 동반 가능 문화시설" (UTF-8).
@@ -23,7 +30,7 @@ description: 공공데이터 CSV로 프리빌트 Room DB(app/src/main/assets/pet
    (네이버 Geocoding Client Secret 또는 카카오 REST 키 필요, 좌표 캐시 `tools/data/geocode_cache.json` 재사용).
    이 파일은 **세 번째 인자**로 넘긴다(기본 데이터셋과 이름·150m 중복이면 기본 쪽이 유지된다).
    동물병원 보강: 지방행정 인허가 "동물병원"(전국 약 1만 건 중 영업/정상·좌표 있는 약 5,300곳) →
-   `python3 tools/fetch_hospitals.py` 가 받아 `tools/data/hospitals.csv` 를 만든다(키 불필요, 원본 좌표 EPSG:5174 를
+   `python3 tools/fetch_hospitals.py` 가 받아 `tools/data/hospitals.csv` 를 만든다(영업 중인데 좌표가 빈 곳은 지오코딩 키가 있을 때 주소로 좌표를 채운다 — 음식점과 같은 캐시, 다른 시/군/구로 붙은 결과는 버림. 원본 좌표 EPSG:5174 를
    WGS84 로 변환 — `tools/test_fetch_hospitals.py`). 원본은 file.localdata.go.kr 이며 브라우저 UA·Referer 가 없으면 403.
    **네 번째 인자**로 넘긴다 — 기본 데이터셋과 겹치는 약 3,400곳은 이름·150m, 이름·도로명주소, 또는
    같은 건물(30m)·비슷한 이름(`same_building_dup`) 규칙으로 걸러지고 약 1,800곳이 새로 들어간다.

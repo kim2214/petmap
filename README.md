@@ -147,7 +147,16 @@ API 통신 부담을 최소화하기 위해 **미리 만든 Room DB를 단일 �
   (하단 탭 라벨 텍스트로 탐색하므로 라벨을 바꾸면 함께 수정). 생성용 `nonMinifiedRelease` 는 AdMob 테스트 ID 를 쓴다.
 
 ### 📦 데이터 갱신 절차
-데이터셋이 갱신되면 아래로 프리빌트 DB를 다시 만든다.
+데이터만 갱신할 때(스키마 변경 없음)는 한 번에 돌린다 — 인허가 동물병원·동물약국·식약처 음식점 원본을 새로 받아
+변환·폐업 정리·빌드하고, 지금 에셋과 비교한 뒤(변화 없으면 그대로 둠, 급감하면 중단) 교체·검증한다:
+
+```bash
+python3 tools/refresh_data.py --dry-run     # 무엇이 바뀌는지만 본다
+python3 tools/refresh_data.py --publish     # 에셋 교체·검증 + 게시 파일 생성(커밋·푸시는 안내되는 명령을 직접)
+```
+
+기본 데이터셋 CSV 는 `tools/data/pet.csv`·`act.csv` 를 쓴다(없으면 내려받음). 새 판이 나오면 직접 받아 덮어쓴다.
+아래는 각 단계를 따로 돌릴 때의 절차다.
 
 1. [공공데이터포털](https://www.data.go.kr)에서 "전국 반려동물 동반 가능 문화시설"(15111389)과
    "전국 문화 여가 활동 시설(액티비티)"(15111393) CSV를 새로 받는다.
@@ -155,7 +164,7 @@ API 통신 부담을 최소화하기 위해 **미리 만든 Room DB를 단일 �
    카카오 REST 키가 `local.properties`/환경변수에 있어야 한다:
    ```bash
    python3 tools/fetch_restaurants.py            # → tools/data/restaurants.csv (좌표 캐시 재사용)
-   python3 tools/fetch_hospitals.py              # → tools/data/hospitals.csv (지방행정 인허가 동물병원, 키 불필요)
+   python3 tools/fetch_hospitals.py              # → tools/data/hospitals.csv (지방행정 인허가 동물병원. 키가 있으면 좌표 빈 곳을 주소로 지오코딩)
    python3 tools/fetch_hospitals.py --dataset=animal_pharmacies   # → tools/data/pharmacies.csv (인허가 동물약국)
    python3 tools/fetch_closures.py               # → tools/data/closed.csv (인허가 폐업 동물병원·동물약국)
    ```

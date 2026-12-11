@@ -3,11 +3,12 @@
 지방행정 인허가 데이터(LOCALDATA) "동물병원"·"동물약국" → build_db.py 입력 CSV 생성.
 
 한국문화정보원 데이터셋에 빠진 동물병원을 채우기 위한 보조 입력이다. 전국 인허가 목록 중
-영업/정상 상태이고 좌표가 있는 곳만 넣는다(약 5,300곳). 기본 데이터셋과 이름·150m 이내로 겹치면
+영업/정상 상태인 곳만 넣는다(약 5,500곳). 기본 데이터셋과 이름·150m 이내로 겹치면
 build_db.py 가 기본 데이터셋 쪽을 유지하므로 **마지막 인자**로 넘긴다.
 
 사용법:
     python3 tools/fetch_hospitals.py [--dataset=animal_pharmacies] [--out=<CSV 경로>] [--csv=<로컬 원본 CSV>]
+                                     [--cache=<좌표 캐시 JSON>] [--no-geocode]
     # 기본 출력: tools/data/hospitals.csv (동물약국은 tools/data/pharmacies.csv)
     # 동물약국: 인허가 "동물용의약품 판매업"(영업/정상 약 13,700곳 — 대부분 일반 약국이 함께 등록) 중 기본 데이터셋에
     #   없는 곳을 채운다. 동물병원과 같은 방식으로 마지막 쪽 인자로 넘긴다.
@@ -18,12 +19,17 @@ build_db.py 가 기본 데이터셋 쪽을 유지하므로 **마지막 인자**�
 pyproj 없이 역 TM → Bessel 지심좌표 → 7변수 Helmert(EPSG:5174 의 towgs84) → WGS84 로 변환한다.
 기존 DB 의 같은 이름 병원과 대조해 중앙값 오차 수 m 수준임을 확인했다(test_fetch_hospitals.py).
 
+영업 중인데 원본 좌표가 빈 곳(병원 약 240·약국 약 710곳)은 주소를 지오코딩해 살린다 — 지오코딩 키
+(fetch_restaurants.py 와 같은 키·같은 캐시 tools/data/geocode_cache.json)가 있을 때만. 키가 없거나
+--no-geocode 면 예전처럼 제외한다. 결과가 원본 주소와 다른 시/군/구면 버린다(plausible).
+
 동물병원은 반려동물 동반이 전제이므로 "반려동물 동반 가능정보"=Y 로 넣고,
 크기·실내외·제한사항은 정보 없음(NULL)으로 둔다.
 """
 import csv
 import math
 import os
+import re
 import sys
 import urllib.request
 
@@ -130,24 +136,90 @@ def read_source(path):
     raise SystemExit(f"오류: {path} 를 UTF-8/CP949 로 읽을 수 없음")
 
 
-def to_rows(source_rows, kind="동물병원"):
-    """영업/정상 + 좌표 있는 행 → build_db 입력 행. (제외 건수도 함께 돌려준다)"""
+KOREA = (33.0, 38.7, 124.5, 132.0)  # 위도·경도 범위 — 벗어나면 원본 좌표 오류로 본다
+
+
+def in_korea(lat, lng):
+    return KOREA[0] <= lat <= KOREA[1] and KOREA[2] <= lng <= KOREA[3]
+
+
+def source_coords(r):
+    """원본 TM 좌표 → (위도, 경도). 비었거나 대한민국 범위 밖이면 None."""
+    try:
+        x = float((r.get("좌표정보(X)") or "").strip())
+        y = float((r.get("좌표정보(Y)") or "").strip())
+    except ValueError:
+        return None
+    lat, lng = tm5174_to_wgs84(x, y)
+    return (lat, lng) if in_korea(lat, lng) else None
+
+
+def geocode_queries(r):
+    """좌표 없는 행을 지오코더에 물을 주소 후보(도로명 → 지번 순). 상세(층·호·건물명)는 뗀다."""
+    out = []
+    road = re.sub(r"\s+", " ", re.split(r"[,(]", (r.get("도로명주소") or ""))[0]).strip()
+    if road:
+        out.append(road)
+    tokens = re.sub(r"\(.*?\)", " ", r.get("지번주소") or "").split()
+    for i, t in enumerate(tokens):
+        if i >= 2 and re.fullmatch(r"(산)?\d+(-\d+)?(번지)?", t):  # 번지까지만
+            out.append(" ".join(tokens[:i + 1]))
+            break
+    return out
+
+
+def plausible(hit, r):
+    """지오코딩 결과가 원본 주소와 같은 시/군/구인지 — 엉뚱한 동명 도로로 붙는 것을 막는다."""
+    lat, lng, road, jibun = hit
+    if not in_korea(lat, lng):
+        return False
+    tokens = ((r.get("도로명주소") or "").strip() or (r.get("지번주소") or "").strip()).split()
+    return len(tokens) < 2 or tokens[1] in f"{road} {jibun}"
+
+
+def locate_missing(source_rows, cache, fill):
+    """영업 중인데 좌표가 없는 행을 주소로 지오코딩한다 → {관리번호: (위도, 경도)}.
+
+    fill(queries) 는 cache(주소 → [lat, lng, road, jibun] | None)를 채우는 함수다(fetch_restaurants.fill_cache).
+    도로명주소로 먼저 묻고, 못 찾은 행만 지번주소로 다시 묻는다.
+    """
+    need = [r for r in source_rows
+            if (r.get("영업상태명") or "").strip() == "영업/정상" and source_coords(r) is None]
+    candidates = {id(r): geocode_queries(r) for r in need}
+
+    def hit_for(r, upto):
+        for q in candidates[id(r)][:upto]:
+            hit = cache.get(q)
+            if hit and plausible(hit, r):
+                return hit
+        return None
+
+    fill([qs[0] for qs in candidates.values() if qs])
+    fill([candidates[id(r)][1] for r in need if len(candidates[id(r)]) > 1 and not hit_for(r, 1)])
+    located = {}
+    for r in need:
+        hit = hit_for(r, 2)
+        if hit:
+            located[r.get("관리번호")] = (hit[0], hit[1])
+    return located, len(need)
+
+
+def to_rows(source_rows, kind="동물병원", located=None):
+    """영업/정상 + 좌표 있는 행 → build_db 입력 행. (제외 건수도 함께 돌려준다)
+
+    located: 원본 좌표가 없는 행의 {관리번호: (위도, 경도)} — locate_missing 의 지오코딩 결과.
+    """
+    located = located or {}
     out, skipped_status, skipped_coord = [], 0, 0
     for r in source_rows:
         if (r.get("영업상태명") or "").strip() != "영업/정상":
             skipped_status += 1
             continue
-        try:
-            x = float((r.get("좌표정보(X)") or "").strip())
-            y = float((r.get("좌표정보(Y)") or "").strip())
-        except ValueError:
+        coords = source_coords(r) or located.get(r.get("관리번호"))
+        if not coords:
             skipped_coord += 1
             continue
-        lat, lng = tm5174_to_wgs84(x, y)
-        # 대한민국 범위 밖이면(원본 좌표 오류) 버린다
-        if not (33.0 <= lat <= 38.7 and 124.5 <= lng <= 132.0):
-            skipped_coord += 1
-            continue
+        lat, lng = coords
         road = (r.get("도로명주소") or "").strip()
         jibun = (r.get("지번주소") or "").strip()
         row = {c: "" for c in OUT_COLUMNS}
@@ -194,12 +266,24 @@ def main():
         src = os.path.join(os.path.dirname(out_path) or ".", f"{dataset}_source.csv")
         print(f"다운로드: {LOCALDATA}/download/{dataset}/info")
         download(src, dataset)
-    rows, skipped_status, skipped_coord = to_rows(read_source(src), kind)
+    source = read_source(src)
+    located, missing = {}, 0
+    if "--no-geocode" not in sys.argv:
+        import fetch_restaurants as geo
+        if geo.has_geocoding_key():
+            cache_path = args.get("--cache", os.path.join(os.path.dirname(out_path) or ".", "geocode_cache.json"))
+            cache = geo.load_cache(cache_path)
+            located, missing = locate_missing(source, cache, lambda qs: geo.fill_cache(qs, cache, cache_path))
+        else:
+            print("  (지오코딩 키 없음 — 좌표 없는 곳은 제외한다. 키: fetch_restaurants.py 참고)")
+    rows, skipped_status, skipped_coord = to_rows(source, kind, located)
     with open(out_path, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=OUT_COLUMNS)
         w.writeheader()
         w.writerows(rows)
-    print(f"✓ {out_path}: {kind} {len(rows)}곳 (영업 외 제외 {skipped_status}, 좌표·주소 없음 제외 {skipped_coord})")
+    geocoded = f", 좌표 없는 {missing}곳 중 주소 지오코딩 {len(located)}곳" if missing else ""
+    print(f"✓ {out_path}: {kind} {len(rows)}곳 (영업 외 제외 {skipped_status}, "
+          f"좌표·주소 없음 제외 {skipped_coord}{geocoded})")
 
 
 if __name__ == "__main__":
