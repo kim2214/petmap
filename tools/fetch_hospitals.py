@@ -204,12 +204,74 @@ def locate_missing(source_rows, cache, fill):
     return located, len(need)
 
 
+# 인허가 원본 전화번호는 "0222377582"처럼 숫자만 붙어 있고, 일부는 지역번호 없이 국번부터 적혀 있다("22568275").
+NATIONWIDE_PREFIXES = ("15", "16", "18")  # 1588-0000 같은 전국대표번호
+AREA_MIN_SAMPLES = 5
+AREA_MIN_SHARE = 0.8
+
+
+def district(address):
+    """주소의 시/도 + 시/군/구 ("경기도 광명시")"""
+    return " ".join((address or "").split(" ")[:2])
+
+
+def source_address(r):
+    return (r.get("도로명주소") or "").strip() or (r.get("지번주소") or "").strip()
+
+
+def district_area_codes(source_rows):
+    """시/군/구별 지역번호: 같은 원본의 온전한 유선번호에서 센다.
+    시/도만으로는 틀린다 — 광명·과천은 02, 부천은 032 를 쓴다. 표본이 적거나 갈리는 곳은 넣지 않는다."""
+    counts = {}
+    for r in source_rows:
+        d = re.sub(r"\D", "", r.get("전화번호") or "")
+        if len(d) < 9 or d[0] != "0" or d[:2] in ("01", "05", "07"):
+            continue
+        area = "02" if d.startswith("02") else d[:3]
+        by_area = counts.setdefault(district(source_address(r)), {})
+        by_area[area] = by_area.get(area, 0) + 1
+    codes = {}
+    for key, by_area in counts.items():
+        area, n = max(by_area.items(), key=lambda kv: kv[1])
+        total = sum(by_area.values())
+        if total >= AREA_MIN_SAMPLES and n / total >= AREA_MIN_SHARE:
+            codes[key] = area
+    return codes
+
+
+def format_phone(raw, area=None):
+    """전화번호를 "02-2237-7582" 꼴로 맞춘다. 지역번호 없이 국번부터 적힌 번호는 area(그 시/군/구의 지역번호)를 붙인다.
+    자릿수가 맞지 않거나 지역번호를 알 수 없으면 원문을 그대로 둔다."""
+    raw = (raw or "").strip()
+    d = re.sub(r"\D", "", raw)
+    if not d:
+        return ""
+    if d[0] != "0":
+        if len(d) == 8 and d[:2] in NATIONWIDE_PREFIXES:
+            return f"{d[:4]}-{d[4:]}"
+        if area is None or len(d) not in (7, 8):
+            return raw
+        d = area + d
+    if d.startswith("02"):
+        prefix = 2
+    elif d.startswith("050"):  # 0507 등 안심번호
+        prefix = 4
+    else:
+        prefix = 3
+    rest = d[prefix:]
+    if len(rest) not in (7, 8):
+        return raw
+    return f"{d[:prefix]}-{rest[:-4]}-{rest[-4:]}"
+
+
 def to_rows(source_rows, kind="동물병원", located=None):
     """영업/정상 + 좌표 있는 행 → build_db 입력 행. (제외 건수도 함께 돌려준다)
 
     located: 원본 좌표가 없는 행의 {관리번호: (위도, 경도)} — locate_missing 의 지오코딩 결과.
     """
     located = located or {}
+    source_rows = list(source_rows)
+    areas = district_area_codes(source_rows)
     out, skipped_status, skipped_coord = [], 0, 0
     for r in source_rows:
         if (r.get("영업상태명") or "").strip() != "영업/정상":
@@ -233,7 +295,7 @@ def to_rows(source_rows, kind="동물병원", located=None):
             # 도로명주소가 없는 인허가 건은 지번주소로 채운다(지역 브라우징이 주소 첫 토큰을 쓴다)
             "도로명주소": road or jibun,
             "지번주소": jibun,
-            "전화번호": (r.get("전화번호") or "").strip(),
+            "전화번호": format_phone(r.get("전화번호") or "", areas.get(district(road or jibun))),
             "반려동물 동반 가능정보": "Y",
             "최종작성일": (r.get("최종수정시점") or "")[:10],
         })

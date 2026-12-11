@@ -108,5 +108,39 @@ class GeocodeMissingTest(unittest.TestCase):
         self.assertEqual((located, missing, asked), ({}, 0, []))
 
 
+class PhoneFormatTest(unittest.TestCase):
+    def test_adds_hyphens(self):
+        self.assertEqual(f.format_phone("0222377582"), "02-2237-7582")
+        self.assertEqual(f.format_phone("027236593"), "02-723-6593")
+        self.assertEqual(f.format_phone("0317001234"), "031-700-1234")
+        self.assertEqual(f.format_phone("03180167507"), "031-8016-7507")
+        self.assertEqual(f.format_phone("01012345678"), "010-1234-5678")
+        self.assertEqual(f.format_phone("050713795265"), "0507-1379-5265")
+        self.assertEqual(f.format_phone("050-71379-5265"), "0507-1379-5265")
+        self.assertEqual(f.format_phone("15881234"), "1588-1234")
+
+    def test_already_formatted_is_unchanged(self):
+        self.assertEqual(f.format_phone(" 02-2237-7582 "), "02-2237-7582")
+        self.assertEqual(f.format_phone(""), "")
+
+    def test_missing_area_code_uses_district(self):
+        self.assertEqual(f.format_phone("22568275", "02"), "02-2256-8275")
+        self.assertEqual(f.format_phone("80167507", "031"), "031-8016-7507")
+
+    def test_unknown_shape_is_left_as_is(self):
+        self.assertEqual(f.format_phone("22568275"), "22568275")   # 지역번호를 모름
+        self.assertEqual(f.format_phone("03364142"), "03364142")   # 자릿수 부족
+        self.assertEqual(f.format_phone("02087032720"), "02087032720")
+
+    def test_district_area_codes_follow_the_data_not_the_province(self):
+        def rows(addr, phone, n):
+            return [{"도로명주소": addr, "전화번호": phone}] * n
+        source = (rows("경기도 광명시 오리로 1", "0226121111", 6) + rows("경기도 성남시 분당구 판교로 1", "0317001111", 6)
+                  + rows("경기도 성남시 분당구 판교로 2", "01012345678", 9)      # 휴대전화는 세지 않는다
+                  + rows("강원특별자치도 속초시 중앙로 1", "0336311111", 2)     # 표본 부족
+                  + rows("경기도 하남시 미사로 1", "0312221111", 3) + rows("경기도 하남시 미사로 2", "024801111", 3))  # 갈림
+        self.assertEqual(f.district_area_codes(source), {"경기도 광명시": "02", "경기도 성남시": "031"})
+
+
 if __name__ == "__main__":
     unittest.main()

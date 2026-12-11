@@ -31,6 +31,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_db as bd  # noqa: E402
+import fetch_hospitals as lo  # noqa: E402
 from fetch_restaurants import read_props  # noqa: E402
 
 API_URL = "https://apis.data.go.kr/B552657/ErmctInsttInfoInqireService/getParmacyFullDown"
@@ -162,7 +163,7 @@ def format_hours(info):
 
 def format_phone(tel):
     digits = "".join(ch for ch in tel if ch.isdigit())
-    return tel.strip() if 8 <= len(digits) <= 12 else ""
+    return lo.format_phone(tel) if 8 <= len(digits) <= 12 else ""
 
 
 class InfoIndex:
