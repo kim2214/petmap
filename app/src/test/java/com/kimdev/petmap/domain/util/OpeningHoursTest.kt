@@ -299,4 +299,22 @@ class OpeningHoursTest {
         assertEquals(true, OpeningHours.isOpenNow(ot, "매주 일요일, 격주 토요일", on(6, 8)))
         assertEquals(true, OpeningHours.isOpenNow(ot, "매주 일요일(넷째주 제외), 법정공휴일", on(6, 9)))
     }
+
+    // tools/fetch_pharmacy_hours.py 가 약국 정보 서비스에서 만들어 내는 표기
+    @Test fun `약국 정보 서비스 표기 - 요일 구간과 공휴일 구간, 휴무일`() {
+        val ot = "월~금 09:00~19:00, 토 09:00~14:00, 법정공휴일 09:00~13:00"
+        val closed = "매주 일요일"
+        assertEquals(true, OpeningHours.isOpenNow(ot, closed, at(24, 18)))   // 월 18시
+        assertEquals(true, OpeningHours.isOpenNow(ot, closed, at(29, 10)))   // 토 10시
+        assertEquals(false, OpeningHours.isOpenNow(ot, closed, at(29, 15)))  // 토 15시
+        assertEquals(false, OpeningHours.isOpenNow(ot, closed, at(30, 10)))  // 일 — 공휴일 구간을 일요일로 보지 않음
+        assertEquals(false, OpeningHours.isOpenNow("월~금 09:00~18:00", "매주 토, 일, 법정공휴일", at(29, 10)))
+    }
+
+    @Test fun `약국 정보 서비스 표기 - 24시 넘는 종료 시각`() {
+        val ot = "월~목 09:00~20:00, 금~토 09:00~25:00"
+        assertEquals(true, OpeningHours.isOpenNow(ot, "매주 일요일, 법정공휴일", at(30, 0, 30)))  // 일 00:30 = 토 영업의 연장
+        assertEquals(false, OpeningHours.isOpenNow(ot, "매주 일요일, 법정공휴일", at(30, 2)))
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(27, 21)))                        // 목 21시
+    }
 }

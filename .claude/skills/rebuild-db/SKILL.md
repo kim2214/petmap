@@ -39,6 +39,9 @@ description: 공공데이터 CSV로 프리빌트 Room DB(app/src/main/assets/pet
    약국 중복 규칙: 일반어("동물약국"·"온누리"·"약국"·"24시")를 뗀 이름이 같거나 뒷부분이 같으면(체인 접두어 "휴베이스"·"메디팜")
    30m 안 같은 곳, 앞부분 일치는 쓰지 않는다("반월당약국" ↔ "반월당경북약국"은 다른 곳). "○○동물약국" 등록명은 기존 약국
    10m 안이면 같은 곳. 2026-10 기준 약 5,700곳이 새로 들어간다(전체 약국 약 13,100곳).
+   약국 운영시간: 인허가 원본에는 운영시간이 없다 → `python3 tools/fetch_pharmacy_hours.py` 가 국립중앙의료원
+   "전국 약국 정보 조회 서비스"(공공데이터포털 인증키 `public.data.serviceKey`)로 `pharmacies.csv` 의 빈 운영시간·휴무일·전화번호를
+   채운다(2026-12 기준 13,790곳 중 12,195곳 일치). `fetch_hospitals.py --dataset=animal_pharmacies` 뒤, `build_db.py` 앞에 실행.
    모든 입력 공통: 좌표가 150m 넘게 어긋나도 정규화 이름·도로명주소(쉼표·괄호 앞)가 같으면 같은 곳(`address_key`).
    폐업 정리: `python3 tools/fetch_closures.py` → `tools/data/closed.csv`(인허가 동물병원·동물약국 중 폐업·취소이고
    같은 이름의 영업 기록이 100m 안에 없는 곳). `build_db.py --closed=tools/data/closed.csv` 로 넘기면 같은 업종·이름·100m 안의

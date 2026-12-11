@@ -18,6 +18,7 @@
     1. 기본 데이터셋(한국문화정보원 반려동물·액티비티 CSV): tools/data/pet.csv·act.csv 가 없을 때만 받는다.
        공공데이터포털 파일 id 는 새 판이 나오면 바뀌므로, 새 판은 직접 받아 이 두 파일을 덮어쓴다.
     2. 인허가 동물병원·동물약국 원본을 새로 받아 hospitals.csv·pharmacies.csv·closed.csv 를 만든다.
+       약국은 국립중앙의료원 약국 정보 서비스로 빈 운영시간·전화번호를 채운다(public.data.serviceKey, 없으면 받아 둔 원본).
     3. 식약처 음식점 목록을 새로 받아 새 주소만 지오코딩한다.
     4. build_db.py 로 임시 파일에 빌드(장소 id 는 지금 에셋에서 물려받는다)하고 지금 에셋과 비교한다.
        장소가 하나도 안 바뀌었으면 에셋을 건드리지 않고 끝낸다.
@@ -35,6 +36,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(__file__))
 import fetch_hospitals as lo  # noqa: E402
+import fetch_pharmacy_hours as ph  # noqa: E402
 import fetch_restaurants as geo  # noqa: E402
 
 ASSET = "app/src/main/assets/petmap.db"
@@ -127,6 +129,15 @@ def main():
             lo.download(src + ".tmp", dataset)
             os.replace(src + ".tmp", src)
         run("tools/fetch_hospitals.py", f"--dataset={dataset}", f"--csv={src}")
+    # 인허가 원본에는 운영시간이 없다 — 약국 정보 서비스로 운영시간·전화번호를 채운다
+    pharmacy_info = os.path.join(DATA, ph.INFO_NAME)
+    if not offline and ph.has_service_key():
+        run("tools/fetch_pharmacy_hours.py")
+    elif os.path.exists(pharmacy_info):
+        run("tools/fetch_pharmacy_hours.py", f"--csv={pharmacy_info}")
+    else:
+        print(f"약국 운영시간: 서비스 키({ph.KEY_PROP})도 받아 둔 {pharmacy_info} 도 없어 건너뜀")
+
     run("tools/fetch_closures.py", f"--hospitals={sources['animal_hospitals']}",
         f"--pharmacies={sources['animal_pharmacies']}")
 
