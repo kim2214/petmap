@@ -270,5 +270,37 @@ class BuildMainIdStabilityTest(unittest.TestCase):
         second, _ = self.build([["행복카페", "", "카페", "37.50001", "127.0", "", "", "Y"]], "--previous=none")
         self.assertEqual("행복카페_37.50001_127.0", second["행복카페"])
 
+class CleanContactTest(unittest.TestCase):
+    def test_placeholder_phone_is_blanked(self):
+        for phone in ("031-000-0000", "031-0000-0000", "02-0000-0004", "055-00-0000", "051000000"):
+            self.assertIsNone(b.clean_phone(phone), phone)
+
+    def test_real_phone_is_kept(self):
+        for phone in ("055-759-0000", "02-2674-0000", "02-3494-0075", "0507-1379-5265", "1588-0000", "02022088"):
+            self.assertEqual(b.clean_phone(phone), phone)
+        self.assertIsNone(b.clean_phone(None))
+
+    def test_homepage_keeps_first_of_several(self):
+        self.assertEqual(b.clean_homepage("http://www.catage.co.kr, http://cafe.naver.com/a/1"), "http://www.catage.co.kr")
+        self.assertEqual(b.clean_homepage("https://blog.naver.com/a https://b.co.kr/"), "https://blog.naver.com/a")
+
+    def test_homepage_repairs_typos(self):
+        self.assertEqual(b.clean_homepage("http:// cuzpet.wdw.kr"), "http://cuzpet.wdw.kr")
+        self.assertEqual(b.clean_homepage("https://hailah.t istory.com/"), "https://hailah.tistory.com/")
+        self.assertEqual(b.clean_homepage("http//hueree.com"), "http://hueree.com")
+        self.assertEqual(b.clean_homepage("http:///blog.naver.com/8808sky"), "http://blog.naver.com/8808sky")
+        self.assertEqual(b.clean_homepage("http://sma.sbculture.or.kr/,"), "http://sma.sbculture.or.kr/")
+        self.assertEqual(b.clean_homepage("낙동강체육공원 (gumisports.or.kr)"), "gumisports.or.kr")
+
+    def test_homepage_that_is_not_an_address_is_blanked(self):
+        for value in ("about:blank#blocked", "매달2,4번째 일요일", "http://mikakorea"):
+            self.assertIsNone(b.clean_homepage(value), value)
+
+    def test_valid_homepage_is_untouched(self):
+        for value in ("www.ganghwa.go.kr", "http://www.견생냥품.com/", "http://별이와콩이.jdweb.kr",
+                      "http://www.cha.go.kr/View.jsp?mc=NS_04&VdkVgwKey=15,00470000,33", "blog.naver.com/gana5566"):
+            self.assertEqual(b.clean_homepage(value), value)
+
+
 if __name__ == "__main__":
     unittest.main()

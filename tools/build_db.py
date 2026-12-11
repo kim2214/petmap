@@ -102,6 +102,38 @@ def meaningful(s):
 
 
 # 액티비티 데이터셋(레저/체육/공원)의 카테고리3 값들 → SPORTS
+def clean_phone(phone):
+    """자리 채움 번호("031-000-0000", "02-0000-0004")는 없는 번호다 — 비운다. 그 외에는 그대로."""
+    if not phone:
+        return phone
+    d = re.sub(r"\D", "", phone)
+    if not d.startswith("0"):
+        return phone
+    prefix = 2 if d.startswith("02") else 4 if d.startswith("050") else 3
+    exchange = d[prefix:-4]
+    return None if len(d) - prefix >= 6 and set(exchange) <= {"0"} else phone
+
+
+_HOST_RE = re.compile(r"(?:https?://)?[\w-]+(?:\.[\w-]+)+")  # 한글 도메인도 주소다
+_ASCII_HOST_RE = re.compile(r"(?:https?://)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+[^\s)]*")
+
+
+def clean_homepage(url):
+    """홈페이지 칸의 깨진 값 정리: 주소가 여럿이면 첫 주소만, 주소 안에 낀 공백·끝의 쉼표는 떼고, 스킴 오타("http//")를 고친다.
+    주소가 아닌 값("about:blank#blocked", 점 없는 호스트, 안내 문구)은 비운다. 판단이 안 서면 그대로 둔다."""
+    if not url:
+        return url
+    first = re.split(r"[,\s]+(?=https?:?//)", url.strip())[0]
+    joined = re.sub(r"\s+", "", first).rstrip(",.")
+    joined = re.sub(r"^(https?)(?::/*|//)", r"\1://", joined)
+    if joined.startswith("about:") or "." not in joined:
+        return None
+    if _HOST_RE.match(joined) or not re.search(r"[\s(]", url):
+        return joined
+    found = _ASCII_HOST_RE.search(url)  # "낙동강체육공원 (gumisports.or.kr)"
+    return found.group(0) if found else None
+
+
 SPORTS_HINTS = (
     "골프", "탁구", "테니스", "낚시", "볼링", "풋살", "농구", "야구", "클라이밍",
     "배드민턴", "스케이트", "수상스키", "유람선", "래프팅", "패러글라이딩",
@@ -589,8 +621,8 @@ def main():
             rows[pid] = (
                 pid, name, category, road,
                 lot, lat, lng,
-                meaningful(first_col(r, "전화번호", "시설 전화번호")), meaningful(r.get("운영시간")),
-                meaningful(r.get("휴무일")), meaningful(first_col(r, "홈페이지", "웹사이트")),
+                clean_phone(meaningful(first_col(r, "전화번호", "시설 전화번호"))), meaningful(r.get("운영시간")),
+                meaningful(r.get("휴무일")), clean_homepage(meaningful(first_col(r, "홈페이지", "웹사이트"))),
                 pet_size, restriction,
                 indoor, outdoor,
                 parking, fee, meaningful(r.get("애견 동반 추가 요금")), desc,
