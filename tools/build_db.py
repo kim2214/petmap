@@ -265,6 +265,124 @@ def normalize_sido(address):
     return f"{new}{sep}{rest}" if new else a
 
 
+# --- 시/군/구 개편 -----------------------------------------------------------
+# 2026년 개편으로 구가 나뉘거나 새로 생긴 곳. 기본 데이터셋은 옛 이름, 인허가·지오코더는 새 이름이라 같은 건물이
+# 두 구로 갈려 지역 브라우징이 쪼개지고 이름·주소 중복 판정도 빗나간다. 도로명만으로는 새 구를 알 수 없으므로,
+# 새 이름이 붙은 주소에서 "법정동(읍·면) → 새 구"를 배워 옛 이름 주소에 적용한다(DistrictModernizer).
+# (시/도, 옛 시/군/구) → 나뉜 새 구. 옛 구 이름이 새 구로 바뀐다.
+SPLIT_DISTRICTS = {
+    ("인천광역시", "서구"): ("서해구", "검단구"),
+    ("인천광역시", "중구"): ("영종구", "제물포구"),
+    ("인천광역시", "동구"): ("제물포구",),
+}
+# (시/도, 시) → 새로 생긴 일반구. 시 이름 뒤에 구가 끼어든다("화성시 동탄대로" → "화성시 동탄구 동탄대로").
+NEW_CITY_DISTRICTS = {("경기도", "화성시"): ("만세구", "효행구", "병점구", "동탄구")}
+_DONG = re.compile(r".+(동|읍|면|리|가)$")
+_PAREN_DONG = re.compile(r"\(([^,)\s]+동)")
+
+
+def _district_of(address):
+    """주소 → (개편 지역 키, 지금 붙어 있는 새 구 | None, 후보 새 구들, 동이 올 토큰 위치). 개편과 무관하면 None."""
+    t = (address or "").split()
+    if len(t) < 2:
+        return None
+    for (sido, old), new in SPLIT_DISTRICTS.items():
+        if t[0] == sido and t[1] == old:
+            return (sido, old), None, new, 2
+        if t[0] == sido and t[1] in new:
+            # 새 구가 어느 옛 구에서 왔는지: 제물포구는 중구·동구 양쪽에서 온다 → 배울 때는 후보에 든 모든 옛 구에 넣는다
+            return (sido, None), t[1], new, 2
+    for (sido, city), new in NEW_CITY_DISTRICTS.items():
+        if t[0] == sido and t[1] == city:
+            if len(t) > 2 and t[2] in new:
+                return (sido, city), t[2], new, 3
+            return (sido, city), None, new, 2
+    return None
+
+
+def _dong_of(road, lot):
+    """법정동·읍·면 이름. 지번주소의 동이 가장 믿을 만하고, 없으면 도로명주소의 읍·면이나 괄호 속 동."""
+    for address in (lot, road):
+        info = _district_of(address)
+        t = (address or "").split()
+        if info and len(t) > info[3] and _DONG.match(t[info[3]]):
+            return t[info[3]]
+    m = _PAREN_DONG.search(road or "")
+    return m.group(1) if m else None
+
+
+class DistrictModernizer:
+    """옛 구 이름 주소를 새 구 이름으로 바꾼다. learn() 으로 전체 입력을 먼저 훑은 뒤 apply() 한다."""
+
+    NEIGHBOURS = 3
+    MAX_NEIGHBOUR_METERS = 5000.0
+    MIN_SHARE = 0.9
+
+    def __init__(self):
+        self.votes = {}   # (시/도, 동) -> {새 구: 건수}
+        self.points = []  # (lat, lng, 시/도, 새 구) — 동으로 못 정할 때 가까운 곳을 본다
+        self.stats = {"dong": 0, "single": 0, "near": 0, "unknown": 0}
+
+    def learn(self, road, lot, lat, lng):
+        for address in (road, lot):
+            info = _district_of(address)
+            if info and info[1]:
+                sido, gu = info[0][0], info[1]
+                dong = _dong_of(road, lot)
+                if dong:
+                    by_gu = self.votes.setdefault((sido, dong), {})
+                    by_gu[gu] = by_gu.get(gu, 0) + 1
+                if lat is not None:
+                    self.points.append((lat, lng, sido, gu))
+                return
+
+    def _resolve(self, sido, candidates, dong, lat, lng):
+        if len(candidates) == 1:
+            return candidates[0], "single"
+        by_gu = {g: n for g, n in self.votes.get((sido, dong), {}).items() if g in candidates}
+        if by_gu:
+            gu, n = max(by_gu.items(), key=lambda kv: kv[1])
+            if n / sum(by_gu.values()) >= self.MIN_SHARE:
+                return gu, "dong"
+        if lat is not None:
+            nearest = sorted(
+                ((lat - la) ** 2 + ((lng - ln) * 0.8) ** 2, g)
+                for la, ln, s, g in self.points if s == sido and g in candidates
+            )[:self.NEIGHBOURS]
+            limit = (self.MAX_NEIGHBOUR_METERS / 111_000) ** 2
+            if nearest and nearest[0][0] <= limit and len({g for _, g in nearest}) == 1:
+                return nearest[0][1], "near"
+        return None, "unknown"
+
+    def apply(self, road, lot, lat, lng):
+        """(도로명주소, 지번주소) → 새 구 이름을 넣은 (도로명주소, 지번주소). 정할 수 없으면 그대로."""
+        infos = [d for d in (_district_of(road), _district_of(lot)) if d]
+        old = [d for d in infos if d[1] is None]
+        if not old:
+            return road, lot  # 개편 지역이 아니거나 이미 새 이름
+        labelled = next((d[1] for d in infos if d[1]), None)
+        if labelled:
+            gu, how = labelled, "dong"  # 한쪽 주소에 이미 새 구가 적혀 있다
+        else:
+            gu, how = self._resolve(old[0][0][0], old[0][2], _dong_of(road, lot), lat, lng)
+        self.stats[how] += 1
+        if gu is None:
+            return road, lot
+        return self._rename(road, gu), self._rename(lot, gu)
+
+    @staticmethod
+    def _rename(address, gu):
+        info = _district_of(address)
+        if not info or info[1]:
+            return address
+        tokens = address.split()
+        if info[0] in SPLIT_DISTRICTS:
+            tokens[1] = gu          # 옛 구 이름을 새 구로
+        else:
+            tokens.insert(2, gu)    # 시 뒤에 새 구를 끼운다
+        return " ".join(tokens)
+
+
 def yn(value):
     """Y/N → 1/0, 그 외(빈칸·컬럼 없음) → None(정보 없음)."""
     return {"Y": 1, "N": 0}.get((value or "").strip())
@@ -576,10 +694,23 @@ def main():
     by_name_addr = set()
     # (카테고리, 전화 숫자열) -> [[id, lat, lng, 파일 순번, 정규화 이름]] (상호가 바뀐 같은 곳 판정용)
     by_phone = {}
-    for file_index, csv_path in enumerate(csv_paths):
+    files = []
+    for csv_path in csv_paths:
         file_rows = read_rows(csv_path)
         if not file_rows:
             raise SystemExit(f"오류: {csv_path} 에 데이터 행이 없음")
+        files.append((csv_path, file_rows))
+    # 구 개편: 중복 판정 전에 주소를 새 구 이름으로 맞춘다 — 전체 입력에서 "동 → 새 구"를 먼저 배운다
+    districts = DistrictModernizer()
+    for _, file_rows in files:
+        for r in file_rows:
+            try:
+                pos = float((r.get("위도") or "").strip()), float((r.get("경도") or "").strip())
+            except ValueError:
+                pos = (None, None)
+            districts.learn(normalize_sido(meaningful(r.get("도로명주소")) or ""),
+                            normalize_sido((r.get("지번주소") or "").strip()), *pos)
+    for file_index, (csv_path, file_rows) in enumerate(files):
         pet_col = next((c for c in PET_ALLOWED_COLUMNS if c in file_rows[0]), None)
         if pet_col is None:
             raise SystemExit(
@@ -619,7 +750,10 @@ def main():
             if key and any(near(lat, lng, la, ln) for la, ln in by_name.get(key, ())):
                 near_dups += 1
                 continue
-            addr = address_key(meaningful(r.get("도로명주소")))
+            src_road = normalize_sido(meaningful(r.get("도로명주소")) or "")
+            src_lot = normalize_sido((r.get("지번주소") or "").strip())
+            new_road, new_lot = districts.apply(src_road, src_lot, lat, lng)
+            addr = address_key(new_road)
             if key and addr and (key, addr) in by_name_addr:
                 addr_dups += 1
                 continue
@@ -664,8 +798,7 @@ def main():
                 by_cell.setdefault((oi, oj), []).append((old[1], old[2], category, core))
                 renamed += 1
                 continue
-            road = normalize_sido(meaningful(r.get("도로명주소")) or (r.get("지번주소") or "").strip())
-            lot = normalize_sido((r.get("지번주소") or "").strip())
+            road, lot = new_road or new_lot, new_lot
             # 주차: Y/N → 1/0, 그 외(컬럼 없음 포함) → NULL
             parking_raw = (first_col(r, "주차 가능여부", "주차장 여부") or "").strip()
             parking = {"Y": 1, "N": 0}.get(parking_raw)
@@ -705,6 +838,11 @@ def main():
               f"이름·150m 중복 제외 {near_dups}건, 같은 이름·주소 중복 제외 {addr_dups}건, 같은 건물·비슷한 이름 중복 제외 {building_dups}건"
               + (f", 같은 전화·상호 변경 반영 {renamed}건" if renamed else "")
               + (f", 인허가 폐업 제외 {closed_dups}곳" if closed else ""))
+
+    ds = districts.stats
+    if sum(ds.values()):
+        print(f"  구 개편명 반영: 동 대응 {ds['dong']}곳, 단일 후보 {ds['single']}곳, 가까운 곳 기준 {ds['near']}곳"
+              + (f", 정하지 못해 옛 이름 유지 {ds['unknown']}곳" if ds["unknown"] else ""))
 
     # 장소 id 안정화: 지우기 전에 이전 DB(기본은 덮어쓸 출력 파일)에서 같은 장소의 id 를 물려받는다
     if previous_path is None:

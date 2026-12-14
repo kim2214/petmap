@@ -403,5 +403,74 @@ class RenamedPlaceTest(unittest.TestCase):
         self.assertEqual("", b.phone_key("549-0275"))
 
 
+
+class DistrictModernizerTest(unittest.TestCase):
+    """2026 구 개편: 새 구가 붙은 주소에서 동 → 구를 배워 옛 이름 주소에 적용한다."""
+
+    def setUp(self):
+        m = self.m = b.DistrictModernizer()
+        m.learn("인천광역시 서해구 청라루비로 93", "인천광역시 서해구 청라동 152-9", 37.530, 126.650)
+        m.learn("인천광역시 서해구 가정로 1", "인천광역시 서해구 가정동 1", 37.525, 126.675)
+        m.learn("인천광역시 서해구 석남로 1", "인천광역시 서해구 석남동 1", 37.505, 126.675)
+        m.learn("인천광역시 검단구 원당대로 1", "인천광역시 검단구 원당동 1", 37.590, 126.700)
+        m.learn("인천광역시 검단구 당하로 1", "인천광역시 검단구 당하동 1", 37.585, 126.680)
+        m.learn("인천광역시 검단구 불로로 1", "인천광역시 검단구 불로동 1", 37.600, 126.710)
+        m.learn("인천광역시 영종구 하늘중앙로 1", "인천광역시 영종구 중산동 1", 37.490, 126.560)
+        m.learn("인천광역시 제물포구 신포로 1", "인천광역시 제물포구 신포동 1", 37.472, 126.625)
+        m.learn("경기도 화성시 동탄구 동탄대로14길 6-34", "경기도 화성시 동탄구 여울동 1036-15", 37.20, 127.10)
+        m.learn("경기도 화성시 만세구 향남읍 행정중앙로 1", "", 37.13, 126.92)
+
+    def test_renamed_by_lot_address_dong(self):
+        self.assertEqual(
+            ("인천광역시 서해구 청라커낼로260번길 27", "인천광역시 서해구 청라동 157-21"),
+            self.m.apply("인천광역시 서구 청라커낼로260번길 27", "인천광역시 서구 청라동 157-21", 37.531, 126.651))
+        self.assertEqual("인천광역시 검단구 발산로 41",
+                         self.m.apply("인천광역시 서구 발산로 41", "인천광역시 서구 원당동 1043-9", 37.59, 126.70)[0])
+
+    def test_dong_in_parentheses_when_no_lot_address(self):
+        self.assertEqual("인천광역시 영종구 영종대로 1 (중산동, 상가)",
+                         self.m.apply("인천광역시 중구 영종대로 1 (중산동, 상가)", "", None, None)[0])
+
+    def test_single_candidate_needs_no_evidence(self):
+        self.assertEqual(("인천광역시 제물포구 송림로 102", "인천광역시 제물포구 송림동 1"),
+                         self.m.apply("인천광역시 동구 송림로 102", "인천광역시 동구 송림동 1", None, None))
+
+    def test_new_city_district_is_inserted(self):
+        self.assertEqual(
+            ("경기도 화성시 동탄구 동탄반석로 156", "경기도 화성시 동탄구 여울동 93-9"),
+            self.m.apply("경기도 화성시 동탄반석로 156", "경기도 화성시 여울동 93-9", 37.2, 127.1))
+        # 읍·면은 도로명주소에 그대로 있다
+        self.assertEqual("경기도 화성시 만세구 향남읍 행정죽전로1길 25",
+                         self.m.apply("경기도 화성시 향남읍 행정죽전로1길 25", "", None, None)[0])
+
+    def test_unknown_dong_follows_unanimous_neighbours(self):
+        # 배운 적 없는 동: 가장 가까운 세 곳이 모두 검단구
+        self.assertEqual("인천광역시 검단구 단봉로 1",
+                         self.m.apply("인천광역시 서구 단봉로 1", "인천광역시 서구 오류동 1", 37.592, 126.695)[0])
+
+    def test_unknown_dong_between_two_districts_is_left_alone(self):
+        road = "인천광역시 서구 경계로 1"
+        self.assertEqual(road, self.m.apply(road, "인천광역시 서구 모르는동 1", 37.555, 126.675)[0])
+        self.assertEqual(1, self.m.stats["unknown"])
+
+    def test_far_from_any_known_place_is_left_alone(self):
+        road = "인천광역시 서구 먼길 1"
+        self.assertEqual(road, self.m.apply(road, "", 38.5, 126.7)[0])
+
+    def test_one_address_already_new_fixes_the_other(self):
+        self.assertEqual(("인천광역시 서해구 새길 1", "인천광역시 서해구 모르는동 1"),
+                         self.m.apply("인천광역시 서해구 새길 1", "인천광역시 서구 모르는동 1", None, None))
+
+    def test_other_regions_and_new_names_are_untouched(self):
+        for road, lot in (("서울특별시 중구 을지로 1", "서울특별시 중구 을지로1가 1"),
+                          ("부산광역시 서구 구덕로 1", "부산광역시 서구 토성동 1"),
+                          ("인천광역시 서해구 청라루비로 93", "인천광역시 서해구 청라동 152-9"),
+                          ("경기도 화성시 동탄구 동탄대로 1", "")):
+            self.assertEqual((road, lot), self.m.apply(road, lot, 37.5, 126.9))
+
+    def test_same_building_under_old_and_new_names_shares_address_key(self):
+        old = self.m.apply("인천광역시 서구 청라커낼로260번길 27", "인천광역시 서구 청라동 157-21", 37.531, 126.651)[0]
+        self.assertEqual(b.address_key(old), b.address_key("인천광역시 서해구 청라커낼로260번길 27, 청라한신 3층"))
+
 if __name__ == "__main__":
     unittest.main()
