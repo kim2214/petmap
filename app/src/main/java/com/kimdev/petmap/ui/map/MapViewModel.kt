@@ -234,7 +234,11 @@ class MapViewModel @Inject constructor(
                         .onFailure { Log.w(TAG, "search failed: ${it.message}") }
                         .getOrDefault(emptyList())
                     // 취소 지점 없이 끝난 조회라도 그 사이 검색어가 바뀌었으면(디바운스 전) 버린다
-                    _uiState.update { if (it.searchQuery.trim() == q.trim()) it.copy(searchResults = results) else it }
+                    // 확정 검색(submitSearch)이 도는 중이면 자동완성을 띄우지 않는다 — 마지막 글자 직후 검색 키를
+                    // 누르면 디바운스가 그 뒤에 터져, 마커 결과 위에 자동완성 목록이 다시 올라왔다
+                    _uiState.update {
+                        if (it.searchQuery.trim() == q.trim() && searchJob?.isActive != true) it.copy(searchResults = results) else it
+                    }
                 }
         }
         // 최근 검색어 관찰
@@ -273,6 +277,13 @@ class MapViewModel @Inject constructor(
                 }
                 if (wasOn) fetch()
             }
+        }
+    }
+
+    /** 화면이 다시 보일 때 호출: 미리보기 시트의 거리 기준 위치를 최신으로 (카메라는 건드리지 않는다) */
+    fun refreshLocation() {
+        viewModelScope.launch {
+            locationProvider.lastLocation()?.let { _userLocation.value = it }
         }
     }
 

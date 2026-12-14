@@ -18,6 +18,7 @@ import androidx.navigation.navArgument
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.kimdev.petmap.HandleIncomingPlaceLinks
+import com.kimdev.petmap.PlaceLinkInbox
 import com.kimdev.petmap.ui.navigation.Routes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -41,10 +42,13 @@ class IncomingPlaceLinksTest {
     private var showHost by mutableStateOf(false)
     private lateinit var nav: NavHostController
 
+    private lateinit var links: PlaceLinkInbox
+
     private fun setUpScreen() {
+        if (!::links.isInitialized) createInbox()
         compose.setContent {
             nav = rememberNavController()
-            HandleIncomingPlaceLinks(compose.activity, nav)
+            HandleIncomingPlaceLinks(links, nav)
             if (showHost) {
                 NavHost(nav, startDestination = "home") {
                     composable("home") { Text("home") }
@@ -56,6 +60,9 @@ class IncomingPlaceLinksTest {
             }
         }
     }
+
+    /** 앱에서는 Activity.onCreate 가 만든다 */
+    private fun createInbox() = compose.runOnUiThread { links = PlaceLinkInbox(compose.activity) }
 
     private fun deliver(placeId: String) = compose.runOnUiThread {
         InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(
@@ -74,6 +81,20 @@ class IncomingPlaceLinksTest {
         assertNull(nav.currentBackStackEntry)
 
         showHost = true // 첫 레이아웃에 해당: 그래프가 생긴다
+        compose.waitForIdle()
+        compose.onNodeWithText("detail:$PLACE_ID").assertExists()
+        assertEquals(listOf("home", Routes.DETAIL_PATTERN), nav.currentBackStack.value.mapNotNull { it.destination.route })
+    }
+
+    @Test
+    fun linkBeforeScreenIsComposed_isKept_andOpenedOnceComposed() {
+        // 프로세스 회수 뒤 재생성된 Activity·온보딩 중: 링크가 화면 구성보다 먼저 온다.
+        // 리스너를 컴포지션 안에서 등록하던 때에는 이 링크가 그대로 버려졌다.
+        createInbox()
+        deliver(PLACE_ID)
+
+        showHost = true
+        setUpScreen()
         compose.waitForIdle()
         compose.onNodeWithText("detail:$PLACE_ID").assertExists()
         assertEquals(listOf("home", Routes.DETAIL_PATTERN), nav.currentBackStack.value.mapNotNull { it.destination.route })

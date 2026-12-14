@@ -1,5 +1,7 @@
 package com.kimdev.petmap.ui.settings
 
+import com.kimdev.petmap.ui.theme.primaryText
+import androidx.compose.foundation.layout.heightIn
 import android.app.Activity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
@@ -336,6 +338,8 @@ private fun <T> RadioDialog(
                                 role = Role.RadioButton,
                                 onClick = { onSelect(option) },
                             )
+                            // 라디오 24dp + 여백으로는 40dp 라 터치 타깃 48dp 에 못 미친다
+                            .heightIn(min = 48.dp)
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -355,7 +359,7 @@ private fun SectionTitle(text: String) {
     Text(
         text,
         style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
+        color = MaterialTheme.colorScheme.primaryText,
         modifier = Modifier
             .padding(start = 20.dp, top = 20.dp, bottom = 4.dp)
             .semantics { heading() },

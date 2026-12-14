@@ -32,11 +32,13 @@ class FavoriteViewModelTest {
         dataset = listOf(testPlace("a"), testPlace("b"), testPlace("c"))
     }
 
+    private val locationProvider = FakeLocationProvider()
+
     private fun viewModel(
         store: FakeRecentPlaceStore = FakeRecentPlaceStore(),
         location: UserLocation? = null,
         saved: SavedStateHandle = SavedStateHandle(),
-    ) = FavoriteViewModel(repo, store, FakeLocationProvider(location), saved)
+    ) = FavoriteViewModel(repo, store, locationProvider.apply { this.location = location }, saved)
 
     @Test
     fun `즐겨찾기 삭제·복원 쓰기가 실패하면 크래시 대신 이벤트로 알리고 삭제는 null 을 돌려준다`() =
@@ -179,6 +181,12 @@ class FavoriteViewModelTest {
         assertEquals(FavoriteSort.DISTANCE, vm.uiState.value.sort)
         assertEquals(listOf("near", "far"), vm.uiState.value.favorites.map { it.id })
         assertTrue(vm.uiState.value.favorites.all { it.distanceMeters != null })
+
+        // 앱을 켜 둔 채 "far" 쪽으로 이동한 뒤 화면에 돌아오면 순서가 새 위치를 따른다
+        locationProvider.location = UserLocation(37.0, 127.0)
+        vm.refreshLocation()
+        advanceUntilIdle()
+        assertEquals(listOf("far", "near"), vm.uiState.value.favorites.map { it.id })
 
         val noLoc = viewModel()
         noLoc.uiState.launchIn(backgroundScope)

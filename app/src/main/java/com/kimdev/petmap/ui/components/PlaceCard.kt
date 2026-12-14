@@ -1,5 +1,6 @@
 package com.kimdev.petmap.ui.components
 
+import com.kimdev.petmap.ui.theme.primaryText
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -163,7 +164,7 @@ fun CategoryAvatar(place: Place) {
 fun CategoryTag(place: Place) {
     Surface(
         color = place.category.softColor,
-        contentColor = place.category.color,
+        contentColor = place.category.textColor,
         shape = RoundedCornerShape(8.dp),
     ) {
         Text(
@@ -217,7 +218,7 @@ fun OpenBadge(place: Place) {
         true -> Text(
             stringResource(R.string.label_open_now),
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
+            color = MaterialTheme.colorScheme.primaryText,
         )
         false -> Text(
             stringResource(R.string.label_closed),

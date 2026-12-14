@@ -34,13 +34,15 @@ class ListViewModelTest {
 
     private val petProfileStore = FakePetProfileStore()
 
+    private val locationProvider = FakeLocationProvider()
+
     private fun viewModel(
         location: UserLocation? = null,
         savedState: SavedStateHandle = SavedStateHandle(),
     ): ListViewModel =
         ListViewModel(
             repo,
-            FakeLocationProvider(location),
+            locationProvider.apply { this.location = location },
             FakeRecentSearchStore(),
             petProfileStore,
             mainDispatcherRule.testDispatcher,
@@ -193,6 +195,42 @@ class ListViewModelTest {
         advanceUntilIdle()
 
         assertTrue(repo.searchNearbyCount >= 1)
+    }
+
+    @Test
+    fun `화면 복귀 시 멀리 이동했으면 새 위치로 다시 조회한다`() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.dataset = listOf(testPlace("a"))
+        val vm = viewModel(location = UserLocation(37.5, 127.0)) // 서울
+        advanceUntilIdle()
+        vm.setSortByDistance(true)
+        advanceUntilIdle()
+        assertEquals(37.5 to 127.0, repo.lastSearchNearbyOrigin)
+
+        // 제자리(약 50m)에서는 다시 조회하지 않는다 — 위치 오차로 목록이 흔들리면 안 된다
+        val before = repo.searchNearbyCount
+        locationProvider.location = UserLocation(37.5004, 127.0)
+        vm.refreshLocation()
+        advanceUntilIdle()
+        assertEquals(before, repo.searchNearbyCount)
+
+        // 앱을 켜 둔 채 부산으로 이동 → 부산 기준으로 다시 조회
+        locationProvider.location = UserLocation(35.18, 129.07)
+        vm.refreshLocation()
+        advanceUntilIdle()
+        assertEquals(35.18 to 129.07, repo.lastSearchNearbyOrigin)
+    }
+
+    @Test
+    fun `화면 복귀 시 위치를 새로 얻으면 거리가 채워진다`() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.dataset = listOf(testPlace("a"))
+        val vm = viewModel(location = null) // 권한 없이 시작
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.hasLocation)
+
+        locationProvider.location = UserLocation(37.5, 127.0) // 시스템 설정에서 권한을 켜고 돌아옴
+        vm.refreshLocation()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.hasLocation)
     }
 
     @Test

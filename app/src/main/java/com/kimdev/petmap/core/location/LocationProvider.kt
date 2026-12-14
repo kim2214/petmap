@@ -15,6 +15,12 @@ import javax.inject.Singleton
 
 data class UserLocation(val lat: Double, val lng: Double)
 
+/**
+ * 화면이 다시 보일 때 거리 기준 위치를 바꿀 최소 이동 거리. 이보다 적게 움직였으면 그대로 둔다 —
+ * 위치 오차만으로 목록을 다시 조회하거나 순서가 흔들리지 않게 한다.
+ */
+const val LOCATION_REFRESH_METERS = 200.0
+
 /** 마지막 위치 조회 추상화. 권한 확인은 호출 측(UI)에서 처리한다. */
 interface LocationProvider {
     /** 마지막으로 알려진 위치. 권한 미허용·위치 없음·실패 시 null. */

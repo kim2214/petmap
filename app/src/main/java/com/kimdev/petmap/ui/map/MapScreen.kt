@@ -1,5 +1,8 @@
 package com.kimdev.petmap.ui.map
 
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -74,6 +77,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.filled.Place
@@ -178,6 +183,17 @@ fun MapScreen(
     // 권한이 "이미 있음"이 아니라 "처음 확인/방금 허용"일 때만 Follow 를 켜기 위한 플래그
     var followInitialized by rememberSaveable { mutableStateOf(false) }
     val granted = locationPermission.granted
+    // "지도에서 보기"로 push 된 포커스 지도는 하단탭이 없어 화면이 내비게이션바 밑까지 내려간다.
+    // 탭의 지도는 하단탭이 그 자리를 차지하므로 0 — 여기서 또 띄우면 이중으로 뜬다.
+    val bottomInset = if (viewModel.hasFocusTarget) {
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    } else {
+        0.dp
+    }
+    // 탭 복귀·앱 복귀 때 거리 기준 위치를 최신으로 (앱을 켜 둔 채 이동한 경우)
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (locationPermission.granted) viewModel.refreshLocation()
+    }
     val context = LocalContext.current
     val resources = LocalResources.current
     val focusManager = LocalFocusManager.current
@@ -336,6 +352,8 @@ fun MapScreen(
             // 따라 검색바가 커질 때 다시 가려진다. 지도는 풀블리드라 윈도우 좌표 = 지도 좌표.
             contentPadding = PaddingValues(
                 top = with(LocalDensity.current) { searchBarBottomPx.toDp() },
+                // 네이버 로고(약관상 노출)가 내비게이션바 밑에 깔리지 않게
+                bottom = bottomInset,
             ),
         ) {
             // 사용자가 지도를 팬하면 SDK 가 Follow → NoFollow 로 스스로 전환하지만 Compose 상태는
@@ -600,7 +618,8 @@ fun MapScreen(
                 ) {
                     androidx.compose.foundation.layout.Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        // 지도를 손으로 갱신하는 유일한 버튼 — 터치 타깃 48dp 를 채운다
+                        modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 10.dp),
                     ) {
                         Icon(
                             Icons.Filled.Refresh,
@@ -620,6 +639,7 @@ fun MapScreen(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                .padding(bottom = bottomInset)
                 .padding(16.dp),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -691,7 +711,7 @@ fun MapScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 // 내 위치 FAB(BottomEnd, 56dp + 16dp 여백)을 가리지 않도록 그 위에 띄운다
-                .padding(bottom = 88.dp),
+                .padding(bottom = 88.dp + bottomInset),
         )
       }
     }

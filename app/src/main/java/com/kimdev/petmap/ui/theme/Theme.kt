@@ -1,5 +1,8 @@
 package com.kimdev.petmap.ui.theme
 
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.material3.ColorScheme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -96,4 +99,31 @@ fun PetMapTheme(
             content = content,
         )
     }
+}
+
+/**
+ * 배경 위에 직접 얹는 작은 브랜드색 글자("영업중", 섹션 제목). 라이트에서는 [GreenText] 로 대비를 맞추고,
+ * 다크의 primary 는 이미 밝아 그대로 쓴다.
+ */
+val ColorScheme.primaryText: Color
+    @Composable get() = if (LocalIsDarkTheme.current) primary else GreenText
+
+/** WCAG 대비 비율 (1.0 ~ 21.0) */
+fun contrastRatio(a: Color, b: Color): Float {
+    val (hi, lo) = a.luminance().let { la -> b.luminance().let { lb -> if (la >= lb) la to lb else lb to la } }
+    return (hi + 0.05f) / (lo + 0.05f)
+}
+
+/**
+ * [color] 를 [background] 위 글자색으로 쓸 수 있게 [toward](라이트는 검정, 다크는 흰색) 쪽으로 조금씩 민다.
+ * 대비 [minRatio] 를 넘는 첫 단계에서 멈추므로 원래 색조는 최대한 남는다.
+ */
+fun readableOn(background: Color, color: Color, toward: Color, minRatio: Float = 4.5f): Color {
+    var step = 0
+    var result = color
+    while (contrastRatio(result, background) < minRatio && step < 20) {
+        step++
+        result = lerp(color, toward, step * 0.05f)
+    }
+    return result
 }

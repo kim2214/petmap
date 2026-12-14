@@ -49,6 +49,8 @@ import com.kimdev.petmap.core.common.Constants
 import com.kimdev.petmap.core.util.sendEmail
 import com.kimdev.petmap.R
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kimdev.petmap.ui.components.CategoryFilterRow
 import com.kimdev.petmap.ui.common.rememberLocationPermission
@@ -135,6 +137,10 @@ fun ListScreen(
         if (!granted) pendingDistanceSort = false
     }
     val granted = locationPermission.granted
+    // 탭 복귀·앱 복귀 때 거리 기준 위치를 최신으로 (앱을 켜 둔 채 이동한 경우)
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (locationPermission.granted) viewModel.refreshLocation()
+    }
 
     // 칩 탭으로 권한을 요청했고 사용자가 허용함 → 위치 확보 후 거리순 켜기
     LaunchedEffect(granted) {

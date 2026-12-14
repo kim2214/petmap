@@ -111,13 +111,15 @@ fun BannerAd(modifier: Modifier = Modifier, visible: Boolean = true) {
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(adSize.height.dp)
+            // layout 이 height 보다 앞(바깥)이어야 한다. 뒤에 두면 height 가 건 고정 제약이 0 을 다시 광고 높이로
+            // 끌어올려, 하단탭이 없는 화면(상세·포커스 지도·라이선스) 바닥에 광고 높이만큼 빈 띠가 남는다.
             .layout { measurable, constraints ->
                 val placeable = measurable.measure(constraints)
                 layout(placeable.width, if (visible) placeable.height else 0) {
                     if (visible) placeable.placeRelative(0, 0)
                 }
-            },
+            }
+            .height(adSize.height.dp),
     ) {
         if (adsReady) {
             // factory 는 한 번만 실행된다 → 크기가 바뀌어 AdView 를 새로 만들면 key 로 뷰도 교체해야 한다.

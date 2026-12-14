@@ -32,6 +32,7 @@ class FakePlaceRepository : PlaceRepository {
     var ensureSeededCount = 0
     var searchCount = 0
     var searchNearbyCount = 0
+    var lastSearchNearbyOrigin: Pair<Double, Double>? = null
     var lastSearchLimit: Int? = null
     var lastSearchNearbyLimit: Int? = null
     var lastSearchNearbyRadiusKm: Double? = null
@@ -183,6 +184,7 @@ class FakePlaceRepository : PlaceRepository {
         limit: Int,
     ): List<Place> {
         searchNearbyCount++
+        lastSearchNearbyOrigin = userLat to userLng
         lastSearchNearbyPetFilters = petFilters
         lastSearchNearbyMyPetKg = myPetKg
         lastSearchNearbyLimit = limit

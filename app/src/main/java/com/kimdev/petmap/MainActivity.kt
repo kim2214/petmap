@@ -1,12 +1,14 @@
 package com.kimdev.petmap
 
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
 import android.content.Context
-import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.core.util.Consumer
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -72,6 +74,9 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var fontScaleStore: FontScaleStore
     @Inject lateinit var tabReselectBus: TabReselectBus
 
+    /** 실행 중 받은 장소 링크 보관함 — onCreate 에서 만들어 화면이 구성되기 전에 온 링크도 받는다 */
+    private lateinit var placeLinks: PlaceLinkInbox
+
     /** 이 Activity 인스턴스에 적용된 앱 글자 크기 배율 (설정이 바뀌면 recreate 로 다시 적용) */
     private lateinit var appliedFontScale: FontScale
 
@@ -98,6 +103,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        placeLinks = PlaceLinkInbox(this)
         // 긍정 시그널(길찾기·공유)이 쌓인 뒤의 앱 실행에서만 인앱 리뷰 요청 (Play 설치 빌드에서만 실제 노출).
         // 구성 변경에 의한 Activity 재생성에서는 다시 묻지 않는다.
         if (savedInstanceState == null) InAppReview.maybeAsk(this)
@@ -148,7 +154,7 @@ class MainActivity : ComponentActivity() {
                         showOnboarding = false
                     })
                 } else {
-                    PetMapApp(tabReselectBus, this@MainActivity)
+                    PetMapApp(tabReselectBus, placeLinks)
                 }
             }
         }
@@ -161,12 +167,12 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PetMapApp(tabReselectBus: TabReselectBus, activity: ComponentActivity) {
+private fun PetMapApp(tabReselectBus: TabReselectBus, placeLinks: PlaceLinkInbox) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
 
-    HandleIncomingPlaceLinks(activity, navController)
+    HandleIncomingPlaceLinks(placeLinks, navController)
 
     // 상세·라이선스·"지도에서 보기"로 push 된 포커스 지도(별도 라우트) 등에서는 하단탭을 숨긴다.
     val showBottomBar = TopLevelDestination.entries.any { dest ->
@@ -250,8 +256,30 @@ private fun PetMapApp(tabReselectBus: TabReselectBus, activity: ComponentActivit
             tabReselects = tabReselectBus.events,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                // 가로 화면: 옆으로 간 내비게이션바(3버튼)·카메라 컷아웃 밑으로 카드 끝(하트 버튼)이 들어가지 않게.
+                // 세로에서는 좌우 인셋이 0 이라 달라지는 것이 없다.
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
         )
+    }
+}
+
+/**
+ * 실행 중(onNewIntent) 받은 장소 링크를 화면이 가져갈 때까지 들고 있는다.
+ *
+ * Activity 의 onCreate 에서 만든다. 리스너를 컴포지션 안에서 등록하면 받지 못하는 링크가 있다:
+ *  - 백그라운드에서 프로세스가 회수된 뒤 링크를 누르면, 재생성된 Activity 에 onNewIntent 가 onResume 직전에 온다.
+ *    컴포지션은 창에 붙은 뒤(첫 traversal)에야 만들어지므로 그때는 리스너가 아직 없다.
+ *  - 첫 실행 온보딩 중에는 링크를 처리하는 화면(PetMapApp) 자체가 구성돼 있지 않다.
+ */
+internal class PlaceLinkInbox(activity: ComponentActivity) {
+    /** 아직 열지 않은 장소 id. 화면이 열고 나서 null 로 되돌린다 */
+    var pending by mutableStateOf<String?>(null)
+
+    init {
+        activity.addOnNewIntentListener { intent ->
+            intent.data?.toString()?.let(Routes::placeIdFromDeepLink)?.let { pending = it }
+        }
     }
 }
 
@@ -260,7 +288,7 @@ private fun PetMapApp(tabReselectBus: TabReselectBus, activity: ComponentActivit
  * 그래프가 아직 없으면(첫 레이아웃 전) 링크를 보관했다가 준비되면 연다 — MainActivityDeepLinkTest 가 이 계약을 고정한다.
  */
 @Composable
-internal fun HandleIncomingPlaceLinks(activity: ComponentActivity, navController: NavController) {
+internal fun HandleIncomingPlaceLinks(links: PlaceLinkInbox, navController: NavController) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     // 앱 실행 중 딥링크(https://kim2214.github.io/petmap/place?id=… 또는 petmap://place/{id}) 수신 → 상세로 push.
     // 콜드 스타트 딥링크는 NavHost 가 Activity 인텐트에서 자동 처리한다.
@@ -271,18 +299,11 @@ internal fun HandleIncomingPlaceLinks(activity: ComponentActivity, navController
     // 받은 링크는 바로 navigate 하지 않고 보관했다가 그래프가 준비된 뒤(백스택이 생긴 뒤) 연다. NavHost 는 Scaffold
     // 안쪽이라 첫 레이아웃에서야 그래프가 설정되는데, 리스너는 그보다 먼저 등록된다 — 잠금 화면 뒤에서 실행돼 아직
     // 한 번도 그려지지 않은 Activity 에 링크가 오면 "Navigation graph has not been set" 으로 죽었다.
-    var pendingDeepLink by rememberSaveable { mutableStateOf<String?>(null) }
-    DisposableEffect(activity) {
-        val listener = Consumer<Intent> { intent ->
-            intent.data?.toString()?.let(Routes::placeIdFromDeepLink)?.let { pendingDeepLink = it }
-        }
-        activity.addOnNewIntentListener(listener)
-        onDispose { activity.removeOnNewIntentListener(listener) }
-    }
+    val pendingDeepLink = links.pending
     LaunchedEffect(pendingDeepLink, backStackEntry != null) {
         val placeId = pendingDeepLink ?: return@LaunchedEffect
         val current = navController.currentBackStackEntry ?: return@LaunchedEffect // 그래프 아직 — 준비되면 다시 돈다
-        pendingDeepLink = null
+        links.pending = null
         val alreadyOpen = current.destination.route == Routes.DETAIL_PATTERN &&
             current.arguments?.getString(Routes.DETAIL_ARG_ID) == placeId
         if (!alreadyOpen) navController.navigate(Routes.detail(placeId)) { launchSingleTop = true }

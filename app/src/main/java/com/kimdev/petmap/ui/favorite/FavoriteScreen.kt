@@ -55,6 +55,8 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kimdev.petmap.R
 import com.kimdev.petmap.data.local.RecentPlaceStore
@@ -99,6 +101,10 @@ fun FavoriteScreen(
     val locationPermission = rememberLocationPermission(
         settingsMessage = stringResource(R.string.location_message_favorite),
     ) { granted -> if (!granted) pendingDistanceSort = false }
+    // 탭 복귀·앱 복귀 때 거리 기준 위치를 최신으로 (앱을 켜 둔 채 이동한 경우)
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (locationPermission.granted) viewModel.refreshLocation()
+    }
     LaunchedEffect(locationPermission.granted) {
         if (locationPermission.granted && pendingDistanceSort) {
             pendingDistanceSort = false

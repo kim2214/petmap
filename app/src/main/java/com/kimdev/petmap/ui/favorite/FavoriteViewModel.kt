@@ -13,6 +13,7 @@ import com.kimdev.petmap.domain.model.Place
 import com.kimdev.petmap.domain.model.PlaceCategory
 import com.kimdev.petmap.domain.repository.PlaceRepository
 import com.kimdev.petmap.domain.util.distanceMeters
+import com.kimdev.petmap.core.location.LOCATION_REFRESH_METERS
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -188,6 +189,18 @@ class FavoriteViewModel @Inject constructor(
             }
             userLocation.value = loc
             setSort(FavoriteSort.DISTANCE)
+        }
+    }
+
+    /**
+     * 화면이 다시 보일 때 호출: 가까운순에 쓰던 위치를 최신으로. 위치를 쓴 적이 없으면(가까운순을 고른 적 없음)
+     * 아무것도 하지 않고, 조금 움직인 정도로는 순서를 흔들지 않는다.
+     */
+    fun refreshLocation() {
+        val prev = userLocation.value ?: return
+        viewModelScope.launch {
+            val loc = locationProvider.lastLocation() ?: return@launch
+            if (distanceMeters(prev.lat, prev.lng, loc.lat, loc.lng) >= LOCATION_REFRESH_METERS) userLocation.value = loc
         }
     }
 

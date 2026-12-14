@@ -1,5 +1,7 @@
 package com.kimdev.petmap.ui.components
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,6 +29,7 @@ import com.kimdev.petmap.domain.util.formatDistance
  * 지도 마커 탭 시 뜨는 미리보기 바텀시트 내용.
  * 목록 카드와 같은 시각 언어(컬러 아바타·카테고리 태그·거리·영업중)로 통일.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlacePreviewSheet(
     place: Place,
@@ -54,9 +57,12 @@ fun PlacePreviewSheet(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                // FlowRow: 큰 글자 설정에서 태그·거리·영업 뱃지가 한 줄에 안 들어가면 다음 줄로 넘긴다
+                // (Row 는 마지막 뱃지를 눌러 글자 단위로 꺾었다 — PlaceCard 와 같은 처리)
+                FlowRow(
+                    itemVerticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.padding(top = 6.dp),
                 ) {
                     CategoryTag(place)

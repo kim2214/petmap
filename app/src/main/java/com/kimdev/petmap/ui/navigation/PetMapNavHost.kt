@@ -68,10 +68,11 @@ fun PetMapNavHost(
                 onPlaceClick = { id ->
                     // 포커스한 그 장소의 "자세히"는 바로 아래 상세로 돌아간다 — 새로 push 하면
                     // 상세 → 지도 → 상세 … 가 끝없이 쌓인다
+                    // 바로 아래가 상세이기만 하면 된다 — 포커스 지도는 그 상세의 "지도에서 보기"로만 열린다.
+                    // 라우트 인자와 id 를 비교하면 안 된다: 옛 공유 링크로 연 상세는 인자가 옛 id 인데
+                    // 포커스는 지금 id 로 넘어와, 같은 장소인데도 상세가 한 장 더 쌓였다.
                     val previous = navController.previousBackStackEntry
-                    if (id == focusId && previous?.destination?.route == Routes.DETAIL_PATTERN &&
-                        previous.arguments?.getString(Routes.DETAIL_ARG_ID) == id
-                    ) {
+                    if (id == focusId && previous?.destination?.route == Routes.DETAIL_PATTERN) {
                         navController.popBackStack()
                     } else {
                         openDetail(id)

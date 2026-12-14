@@ -1,5 +1,9 @@
 package com.kimdev.petmap.ui.components
 
+import com.kimdev.petmap.ui.theme.readableOn
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.runtime.remember
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Hotel
@@ -75,6 +79,21 @@ val PlaceCategory.color: Color
  */
 val PlaceCategory.onColor: Color
     @Composable get() = if (color.luminance() > 0.18f) OnLightCategoryColor else Color.White
+
+/**
+ * 옅은 틴트([softColor]) 위에 얹는 태그 글자색. 카테고리 색 그대로는 문화(골드)·카페(주황)가 2:1 남짓이라
+ * 12sp 글자로 읽기 어렵다 — 대비 4.5:1 이 될 때까지만 어둡게(다크 모드는 밝게) 민다.
+ */
+val PlaceCategory.textColor: Color
+    @Composable get() {
+        val dark = LocalIsDarkTheme.current
+        val surface = MaterialTheme.colorScheme.surface
+        val base = color
+        val tint = softColor
+        return remember(this, dark, surface) {
+            readableOn(tint.compositeOver(surface), base, toward = if (dark) Color.White else Color.Black)
+        }
+    }
 
 /** 밝은 카테고리 색 위의 글자색 (M3 라이트 onSurface 톤) */
 private val OnLightCategoryColor = Color(0xFF1C1B1F)

@@ -18,6 +18,7 @@ import com.kimdev.petmap.domain.model.RegionCount
 import com.kimdev.petmap.domain.repository.PlaceRepository
 import com.kimdev.petmap.domain.util.OpeningHours
 import com.kimdev.petmap.domain.util.distanceMeters
+import com.kimdev.petmap.core.location.LOCATION_REFRESH_METERS
 import com.kimdev.petmap.ui.common.SavedFilters
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -134,6 +135,9 @@ class ListViewModel @Inject constructor(
     private var searchJob: Job? = null
     // ensureSeeded 성공 여부. 실패 후 retry() 는 검색만 아니라 준비도 다시 한다.
     private var seeded = false
+
+    /** 시작 시 위치 확보([seedAndLocate])가 끝났는지 — 그 전의 [refreshLocation] 은 같은 조회를 겹쳐 돌릴 뿐이다 */
+    private var initialLocateDone = false
 
     init {
         seedAndLocate()
@@ -275,6 +279,7 @@ class ListViewModel @Inject constructor(
             // (검색 플로우는 별도 launch 에서 돌아가므로 이 지연이 목록 로딩을 막지 않는다)
             if (userLocation == null) userLocation = locationProvider.currentLocation()
             _uiState.update { it.copy(hasLocation = userLocation != null) }
+            initialLocateDone = true
             when {
                 !_uiState.value.sortByDistance -> Unit
                 // 위치를 뒤늦게 확보했고 거리순 정렬이 켜져 있으면 거리 반영을 위해 재조회
@@ -360,6 +365,23 @@ class ListViewModel @Inject constructor(
                 // 정렬은 이미 켜져 있었지만 위치가 이제 생김 → 거리 반영 재조회
                 else -> refreshSearch()
             }
+        }
+    }
+
+    /**
+     * 화면이 다시 보일 때(탭 복귀·앱 복귀) 호출. 위치는 시작할 때 한 번만 잡으므로, 앱을 켜 둔 채 이동하면
+     * 거리 표시와 "거리순"(내 주변 30km)이 출발지 기준으로 남는다. 눈에 띄게 움직였을 때만 다시 조회한다.
+     * 나중에 시스템 설정에서 권한을 켜고 돌아온 경우(위치 없음 → 있음)도 여기서 거리가 채워진다.
+     */
+    fun refreshLocation() {
+        if (!initialLocateDone) return
+        viewModelScope.launch {
+            val loc = locationProvider.lastLocation() ?: return@launch
+            val prev = userLocation
+            if (prev != null && distanceMeters(prev.lat, prev.lng, loc.lat, loc.lng) < LOCATION_REFRESH_METERS) return@launch
+            userLocation = loc
+            _uiState.update { it.copy(hasLocation = true) }
+            refreshSearch()
         }
     }
 
