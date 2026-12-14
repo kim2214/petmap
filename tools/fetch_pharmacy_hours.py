@@ -24,6 +24,7 @@
 """
 import csv
 import os
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -117,7 +118,20 @@ def day_range(start, close):
         return None
     if c < s:  # "2200~0200" 처럼 자정을 넘기는 표기 → 26:00
         c += 24 * 60
+    # 자정을 넘기는 값 중 오타로 보이는 것은 버린다: 다음 날 LATEST_OVERNIGHT_CLOSE 보다 늦게 닫거나("1900~1600" →
+    # 19:00~40:00), MAX_OVERNIGHT_HOURS 이상 여는 값(19시를 잘못 적은 "0900~2900"). 꼬박 24시간("0600~3000")과
+    # 새벽까지 여는 심야 약국("0830~2800")은 그대로 둔다.
+    if c > 24 * 60:
+        too_long = c - s >= MAX_OVERNIGHT_HOURS * 60 and c - s != 24 * 60
+        if too_long or c - 24 * 60 > LATEST_OVERNIGHT_CLOSE * 60:
+            return None
     return f"{s // 60:02d}:{s % 60:02d}~{c // 60:02d}:{c % 60:02d}"
+
+
+MAX_OVERNIGHT_HOURS = 20
+LATEST_OVERNIGHT_CLOSE = 9  # 시 — 밤샘 영업이 다음 날 이 시각보다 늦게 끝나면 오타로 본다
+SAME_ADDRESS_METERS = 1000.0  # 시/군/구 표기가 달라도(구 개편) 같은 도로명·번호로 볼 좌표 거리
+UNKNOWN = "변동"  # 앱(OpeningHours)이 "수 변동" 을 그 요일 판단 불가로 읽는다
 
 
 def format_hours(info):
@@ -125,9 +139,10 @@ def format_hours(info):
     week = []
     for d in range(1, 8):
         start, close = info.get(f"t{d}s", ""), info.get(f"t{d}c", "")
-        # 값이 아예 없으면 휴무, 값이 있는데 읽을 수 없으면 정보 없음(휴무로 단정하지 않는다)
-        week.append(day_range(start, close) if (start or close) else "closed")
-    opens = [h for h in week if h and h != "closed"]
+        # 값이 아예 없으면 휴무, 값이 있는데 읽을 수 없으면 정보 없음(휴무로 단정하지 않는다).
+        # 정보 없는 요일을 그냥 빼면 앱이 그 요일을 영업 종료로 판정하므로 "수 변동" 으로 적는다.
+        week.append((day_range(start, close) or UNKNOWN) if (start or close) else "closed")
+    opens = [h for h in week if h not in ("closed", UNKNOWN)]
     if not opens:
         return "", ""
 
@@ -139,7 +154,7 @@ def format_hours(info):
             j = i
             while j + 1 < 7 and week[j + 1] == week[i]:
                 j += 1
-            if week[i] and week[i] != "closed":
+            if week[i] != "closed":
                 label = DAYS[i] if i == j else f"{DAYS[i]}~{DAYS[j]}"
                 segments.append(f"{label} {week[i]}")
             i = j + 1
@@ -166,17 +181,41 @@ def format_phone(tel):
     return lo.format_phone(tel) if 8 <= len(digits) <= 12 else ""
 
 
+ROAD_AND_NUMBER = re.compile(r"(\S*[로길])\s+(\d+(?:-\d+)?)")
+
+
+def road_key(address):
+    """도로명주소 → (시/군/구, 도로명, 건물번호). 표기가 제각각인 주소("서울 종로구 지봉로 39-1   (창신동)" ·
+    "서울특별시 종로구 지봉로 39-1, 1층")를 같은 건물끼리 맞춘다. 지번주소처럼 도로명이 없으면 None.
+
+    시/군/구는 둘째 토큰이다 — 시/도는 "서울"·"서울특별시"로, 구는 "부천시 오정구"·"부천시"로 갈린다.
+    구 개편("인천 서구" → "서해구")으로 이것마저 다를 수 있어, 같은 건물 판정은 도로명·건물번호로 한다.
+    """
+    tokens = (address or "").split()
+    m = ROAD_AND_NUMBER.search(" ".join(tokens[2:]))
+    return (tokens[1], m.group(1), m.group(2)) if m else None
+
+
+def same_phone(a, b):
+    """뒤 7자리가 같으면 같은 번호 (지역번호 유무·하이픈 차이를 넘긴다)"""
+    a, b = re.sub(r"\D", "", a or ""), re.sub(r"\D", "", b or "")
+    return len(a) >= 7 and a[-7:] == b[-7:]
+
+
 class InfoIndex:
-    """약국 정보의 위치·이름 색인."""
+    """약국 정보의 위치·이름 색인. 항목: (info, 위도, 경도, 정규화 이름, 핵심 이름, road_key)"""
 
     def __init__(self, infos):
-        self.cells, self.by_address = {}, {}
+        self.cells, self.by_address, self.by_road = {}, {}, {}
         for info in infos:
             try:
                 lat, lng = float(info["lat"]), float(info["lng"])
             except (KeyError, ValueError):
                 lat = lng = None
-            entry = (info, lat, lng, bd.normalize_name(info["name"]), bd.core_name(info["name"], "PHARMACY"))
+            entry = (info, lat, lng, bd.normalize_name(info["name"]), bd.core_name(info["name"], "PHARMACY"),
+                     road_key(info.get("addr", "")))
+            if entry[3] and entry[5]:
+                self.by_road.setdefault((entry[3], entry[5][1:]), []).append(entry)
             if lat is not None:
                 self.cells.setdefault(bd.grid_cell(lat, lng), []).append(entry)
             key = (entry[3], bd.address_key(info.get("addr", "")))
@@ -189,18 +228,58 @@ class InfoIndex:
             for dx in range(-reach, reach + 1):
                 yield from self.cells.get((cy + dy, cx + dx), ())
 
-    def find(self, name, road, lat, lng):
+    def at_address(self, name, road, lat, lng):
+        """같은 이름 + 같은 도로명·건물번호인 약국 정보. 하나로 정해지지 않으면 None.
+
+        도로명·번호는 다른 도시에도 있으므로("중앙로 10") 시/군/구가 같거나 좌표가 SAME_ADDRESS_METERS 안이어야 한다.
+        """
+        place = road_key(road)
+        if place is None:
+            return None
+        found = [e for e in self.by_road.get((bd.normalize_name(name), place[1:]), [])
+                 if e[5][0] == place[0] or (e[1] is not None and bd.near(lat, lng, e[1], e[2], SAME_ADDRESS_METERS))]
+        return found[0][0] if len(found) == 1 else None
+
+    def find(self, name, road, lat, lng, phone="", taken=None):
+        """이 약국의 정보를 찾는다.
+
+        taken: {id(info): (위도, 경도)} — 주소 일치로 그 정보를 가져간 약국의 위치. 거기서 SAME_NAME_METERS 넘게
+        떨어진 약국에는 좌표만으로 다시 주지 않는다(약국 정보의 주소는 옮겨 갔는데 좌표가 옛 자리인 경우).
+        가까운 같은 이름 행은 같은 약국의 중복 인허가라 build_db 가 하나로 합치므로 같은 정보를 줘도 된다.
+        """
+        taken = taken or {}
+
+        def free(e):
+            owner = taken.get(id(e[0]))
+            return owner is None or bd.near(lat, lng, owner[0], owner[1], SAME_NAME_METERS)
+
+        # ① 같은 이름 + 같은 도로명·건물번호. 좌표보다 먼저 본다 — 약국 정보의 좌표가 틀렸거나 같은 이름의
+        #    약국이 근처에 있으면, 좌표만으로는 다른 약국의 시간·전화가 붙는다.
+        exact = self.at_address(name, road, lat, lng)
+        if exact is not None:
+            return exact
         norm, core = bd.normalize_name(name), bd.core_name(name, "PHARMACY")
+        place = road_key(road)
+
+        def plausible(e):
+            if not free(e):
+                return False
+            # 시/군/구도 도로명도 다르면 다른 동네 약국이 좌표 오류로 옆에 찍힌 것이다(안양 ← 오산). 전화가 같으면 예외.
+            # 한두 번지 차이·모퉁이 건물·구 개편은 같은 약국인 경우가 대부분이라 받는다.
+            return (place is None or e[5] is None or e[5][0] == place[0] or e[5][1] == place[1]
+                    or same_phone(phone, e[0].get("tel", "")))
+
+        # ② 같은 이름 + 150m
         same_name = [e for e in self._around(lat, lng, 2)
-                     if e[3] == norm and bd.near(lat, lng, e[1], e[2], SAME_NAME_METERS)]
+                     if e[3] == norm and bd.near(lat, lng, e[1], e[2], SAME_NAME_METERS) and plausible(e)]
         if same_name:
             return min(same_name, key=lambda e: _distance_sq(lat, lng, e))[0]
-        by_address = self.by_address.get((norm, bd.address_key(road)), [])
+        by_address = [e for e in self.by_address.get((norm, bd.address_key(road)), []) if free(e)]
         if len(by_address) == 1:
             return by_address[0][0]
         building = [e for e in self._around(lat, lng, 1)
                     if bd.near(lat, lng, e[1], e[2], bd.SAME_BUILDING_METERS)
-                    and bd.same_building_dup(core, e[4], "PHARMACY")]
+                    and bd.same_building_dup(core, e[4], "PHARMACY") and plausible(e)]
         # 같은 건물에 후보가 여럿이면 어느 약국인지 알 수 없다
         return building[0][0] if len(building) == 1 else None
 
@@ -213,12 +292,20 @@ def enrich(rows, infos):
     """rows(빌드 입력 CSV 행)의 빈 칸을 채운다. 반환: 집계 dict."""
     index = InfoIndex(infos)
     stats = {"rows": len(rows), "matched": 0, "hours": 0, "phone": 0}
+    located = []
     for row in rows:
         try:
-            lat, lng = float(row["위도"]), float(row["경도"])
+            located.append((row, float(row["위도"]), float(row["경도"])))
         except (KeyError, ValueError):
             continue
-        info = index.find(row["시설명"], row.get("도로명주소", ""), lat, lng)
+    # 주소까지 일치한 약국이 가져간 정보는 멀리 있는 같은 이름 약국에 또 붙이지 않는다(find 참고)
+    taken = {}
+    for row, lat, lng in located:
+        exact = index.at_address(row["시설명"], row.get("도로명주소", ""), lat, lng)
+        if exact is not None:
+            taken[id(exact)] = (lat, lng)
+    for row, lat, lng in located:
+        info = index.find(row["시설명"], row.get("도로명주소", ""), lat, lng, row.get("전화번호", ""), taken)
         if info is None:
             continue
         stats["matched"] += 1
