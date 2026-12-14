@@ -8,7 +8,7 @@ build_db.py 가 기본 데이터셋 쪽을 유지하므로 **마지막 인자**�
 
 사용법:
     python3 tools/fetch_hospitals.py [--dataset=animal_pharmacies] [--out=<CSV 경로>] [--csv=<로컬 원본 CSV>]
-                                     [--cache=<좌표 캐시 JSON>] [--no-geocode]
+                                     [--cache=<좌표 캐시 JSON>] [--no-geocode] [--cache-only]
     # 기본 출력: tools/data/hospitals.csv (동물약국은 tools/data/pharmacies.csv)
     # 동물약국: 인허가 "동물용의약품 판매업"(영업/정상 약 13,700곳 — 대부분 일반 약국이 함께 등록) 중 기본 데이터셋에
     #   없는 곳을 채운다. 동물병원과 같은 방식으로 마지막 쪽 인자로 넘긴다.
@@ -22,6 +22,7 @@ pyproj 없이 역 TM → Bessel 지심좌표 → 7변수 Helmert(EPSG:5174 의 t
 영업 중인데 원본 좌표가 빈 곳(병원 약 240·약국 약 710곳)은 주소를 지오코딩해 살린다 — 지오코딩 키
 (fetch_restaurants.py 와 같은 키·같은 캐시 tools/data/geocode_cache.json)가 있을 때만. 키가 없거나
 --no-geocode 면 예전처럼 제외한다. 결과가 원본 주소와 다른 시/군/구면 버린다(plausible).
+--cache-only 는 캐시에 있는 좌표만 쓰고 새로 묻지 않는다(네트워크·키 불필요 — refresh_data.py --offline).
 
 동물병원은 반려동물 동반이 전제이므로 "반려동물 동반 가능정보"=Y 로 넣고,
 크기·실내외·제한사항은 정보 없음(NULL)으로 둔다.
@@ -332,8 +333,10 @@ def main():
     located, missing = {}, 0
     if "--no-geocode" not in sys.argv:
         import fetch_restaurants as geo
-        if geo.has_geocoding_key():
-            cache_path = args.get("--cache", os.path.join(os.path.dirname(out_path) or ".", "geocode_cache.json"))
+        cache_path = args.get("--cache", os.path.join(os.path.dirname(out_path) or ".", "geocode_cache.json"))
+        if "--cache-only" in sys.argv:
+            located, missing = locate_missing(source, geo.load_cache(cache_path), lambda qs: 0)
+        elif geo.has_geocoding_key():
             cache = geo.load_cache(cache_path)
             located, missing = locate_missing(source, cache, lambda qs: geo.fill_cache(qs, cache, cache_path))
         else:

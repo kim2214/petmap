@@ -8,7 +8,7 @@ build_db.py 가 같은 업종·같은 이름·100m 안의 장소를 빼게 한�
 새 이름이 영업/정상으로 따로 들어오므로 옛 이름을 빼는 것이 맞다. 휴업은 일시적이라 제외하지 않는다.
 
 사용법:
-    python3 tools/fetch_closures.py [--out=<CSV 경로>] [--hospitals=<원본 CSV>] [--pharmacies=<원본 CSV>] [--no-geocode]
+    python3 tools/fetch_closures.py [--out=<CSV 경로>] [--hospitals=<원본 CSV>] [--pharmacies=<원본 CSV>] [--no-geocode] [--cache-only]
     # 기본 출력: tools/data/closed.csv → build_db.py --closed=tools/data/closed.csv
     # 원본을 주지 않으면 tools/data/<dataset>_source.csv 로 내려받는다(fetch_hospitals.py 와 같은 방식).
 """
@@ -71,7 +71,10 @@ def main():
     os.makedirs(data_dir, exist_ok=True)
     # 좌표 없는 영업 중 사업장은 fetch_hospitals.py 와 같은 캐시로 지오코딩해 "같은 자리 영업 중" 판정에 넣는다
     cache_path = args.get("--cache", os.path.join(data_dir, "geocode_cache.json"))
-    cache = geo.load_cache(cache_path) if geo.has_geocoding_key() and "--no-geocode" not in sys.argv else None
+    # --cache-only: 캐시에 있는 좌표만 쓰고 새로 묻지 않는다(네트워크·키 불필요)
+    cache_only = "--cache-only" in sys.argv
+    use_cache = "--no-geocode" not in sys.argv and (cache_only or geo.has_geocoding_key())
+    cache = geo.load_cache(cache_path) if use_cache else None
     rows = []
     for dataset, category in DATASETS.items():
         src = args.get("--" + dataset.split("_", 1)[1])  # --hospitals / --pharmacies
@@ -82,7 +85,8 @@ def main():
         source = lo.read_source(src)
         located = {}
         if cache is not None:
-            located, _ = lo.locate_missing(source, cache, lambda qs: geo.fill_cache(qs, cache, cache_path))
+            fill = (lambda qs: 0) if cache_only else (lambda qs: geo.fill_cache(qs, cache, cache_path))
+            located, _ = lo.locate_missing(source, cache, fill)
         found = closed_rows(source, category, located)
         print(f"  {dataset}: 폐업(근처 영업 기록 없음) {len(found)}건")
         rows.extend(found)

@@ -14,7 +14,8 @@ description: 공공데이터 CSV로 프리빌트 Room DB(app/src/main/assets/pet
 `python3 tools/refresh_data.py --dry-run` 으로 바뀌는 내용을 보고, `python3 tools/refresh_data.py [--publish]` 로 반영한다.
 아래 절차의 1(인허가·음식점 내려받기)·3(빌드)·4(verify_db·tools 테스트)를 순서대로 돌리고 지금 에셋과 비교한다
 (변화 없으면 에셋 유지, 급감하면 중단). 기본 데이터셋은 `tools/data/pet.csv`·`act.csv`. 커밋·푸시·기기 확인은 직접 한다.
-이미 게시한 기준일과 같은 날 다시 게시하려면 `--data-date` 를 더 늦은 날짜로 줘야 기존 설치에 전달된다.
+기준일은 생략하면 오늘이고, 이미 게시한 기준일보다 늦지 않으면 스크립트가 그 다음 날로 올린다(기존 설치는 더 늦은 기준일만 받는다).
+전화·운영시간이 한 카테고리에서 5% 넘게 비거나, 인허가 원본이 잘려 받아졌거나, 약국 운영시간 보강을 못 하면 멈춘다(`--force`).
 
 ## 재생성 절차
 
@@ -102,7 +103,7 @@ description: 공공데이터 CSV로 프리빌트 Room DB(app/src/main/assets/pet
 5. (원격 게시) GitHub Pages 리포에 올린다:
    ```bash
    python3 tools/publish_db.py ../kim2214.github.io    # 경로: kim2214/kim2214.github.io 로컬 체크아웃
-   # → petmap/data/<identity_hash>/manifest.json + petmap-<기준일>.db.gz (이전 gz 는 삭제)
+   # → petmap/data/<identity_hash>/manifest.json + petmap-<기준일>.db.gz (직전 gz 는 CDN 캐시 대비로 한 번 더 남기고 그보다 오래된 것은 삭제)
    cd ../kim2214.github.io && git add petmap/data && git commit -m "펫맵 장소 데이터 <기준일>" && git push
    ```
    게시 확인: `curl -s https://kim2214.github.io/petmap/data/<identity_hash>/manifest.json`.
