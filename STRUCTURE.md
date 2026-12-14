@@ -12,10 +12,11 @@ com.kimdev.petmap
 │
 ├── core/                         # 공통/인프라
 │   ├── ads/       AdsConsent (UMP 동의 → AdMob 초기화)
-│   ├── common/    Constants(지도 기본 카메라), Dispatchers(@IoDispatcher/@DefaultDispatcher)
+│   ├── common/    Constants(지도 기본 카메라), Dispatchers(@IoDispatcher/@DefaultDispatcher), TabReselectBus(하단탭 재선택)
 │   ├── location/  LocationProvider (FusedLocation 래퍼)
-│   ├── review/    InAppReview (실행 횟수 기반 Play 인앱 리뷰)
-│   └── util/      IntentActions (전화·공유·네이버 길찾기·홈페이지 열기)
+│   ├── review/    InAppReview (길찾기·공유 같은 긍정 시그널이 쌓인 뒤 Play 인앱 리뷰)
+│   ├── update/    InAppUpdate (Play 인앱 업데이트 — 유연 방식)
+│   └── util/      IntentActions (전화·공유·네이버/카카오 길찾기·홈페이지 열기)
 │
 ├── domain/                       # 순수 비즈니스 (안드로이드 의존성 없음)
 │   ├── model/      Place·PetInfo·PlaceCategory·PetFilter, Region/RegionCount(지역 브라우징), GeoClusterCell(저줌 집계 셀)
@@ -27,11 +28,15 @@ com.kimdev.petmap
 │   │   ├── PetMapDatabase        # Room. exportSchema=true → app/schemas/ 에 JSON 커밋
 │   │   ├── FavoriteBackup        # 즐겨찾기 미러(JSON, Auto Backup 대상) + 구버전 DB 즐겨찾기 보존
 │   │   ├── PlaceFts              # FTS4 유니그램 색인 생성/질의 변환
+│   │   ├── SamePlaceMatcher      # 끊긴 옛 장소 id → 지금 데이터의 같은 장소(이름·150m) 찾기
 │   │   ├── RecentSearchStore     # 최근 검색어 (SharedPreferences)
+│   │   ├── RecentPlaceStore      # 최근 본 장소 (SharedPreferences)
+│   │   ├── FontScaleStore        # 앱 글자 크기 보통/크게/아주 크게 (SharedPreferences)
+│   │   ├── DirectionsAppStore    # 길찾기에 쓸 지도 앱 네이버/카카오 (SharedPreferences)
 │   │   ├── ThemeStore            # 라이트/다크/시스템 테마 (SharedPreferences)
 │   │   ├── PetProfileStore       # 내 반려견 체중 (SharedPreferences) → PetFilter.MY_PET 기준값
 │   │   ├── dao/    PlaceDao(뷰포트·그리드 집계·FTS 검색), FavoriteDao, MetaDao
-│   │   └── entity/ PlaceEntity(약 30,800행, 실내/실외 nullable, maxPetKg, sortKey), FavoriteEntity, MetaEntity(data_date 등 에셋 메타)
+│   │   └── entity/ PlaceEntity(약 31,700행, 실내/실외 nullable, maxPetKg, sortKey), FavoriteEntity, MetaEntity(data_date 등 에셋 메타)
 │   ├── mapper/     Entity ↔ Domain 변환
 │   ├── remote/     DataManifest(원격 manifest.json), DataDownloader(URLConnection — https/file)
 │   ├── update/     PlaceDataUpdaterImpl(다운로드·검증·트랜잭션 교체), PlaceDataUpdateWorker(하루 1회, Wi-Fi)
@@ -104,5 +109,8 @@ naver.map.clientId=네이버클라우드_Maps_ClientID
 - 계약 테스트(`app/src/androidTest/`): `PetMapDatabaseAssetTest` — 에셋 DB 로드(identity_hash 검증)
   + FTS 검색 + meta 기준일을 실기기에서 고정. `LegacyDatabaseRecreateTest` — 구버전 파일 재생성 시
   즐겨찾기 보존·복원. `build_db.py` 동기화 실수를 잡는 안전망.
+  그 밖에 `PlaceDaoTest`(SQL 필터·정렬), `PlaceRepositoryImplTest`(즐겨찾기 미러·끊긴 id 복구),
+  `PlaceDataUpdaterImplTest`(원격 데이터 검증·교체·롤백), `Recent*StoreImplTest`,
+  화면 단위 `ui/IncomingPlaceLinksTest`·`MainActivityDeepLinkTest`(실행 중 받은 장소 링크).
 - CI(`.github/workflows/ci.yml`): PR/main 푸시마다 `build` 잡(데이터 도구 검사 `verify_db.py`·tools 테스트 +
   단위 테스트 + Lint + R8 릴리스 빌드 + Baseline Profile 생성기 컴파일)과 `androidTest` 잡(에뮬레이터 API 34 계측 테스트).

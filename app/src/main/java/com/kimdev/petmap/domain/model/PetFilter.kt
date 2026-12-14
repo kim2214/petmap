@@ -52,7 +52,7 @@ enum class PetFilter {
     }
 
     companion object {
-        /** 원본 데이터셋에서 크기 제한 없음을 뜻하는 값 (전체의 약 82%). DAO 의 SQL 필터도 이 값을 쓴다 */
+        /** 원본 데이터셋에서 크기 제한 없음을 뜻하는 값 (전체의 약 59%, 정보 없음이 약 38%). DAO 의 SQL 필터도 이 값을 쓴다 */
         const val SIZE_ALL = "모두 가능"
 
         /**
