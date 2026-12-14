@@ -63,6 +63,7 @@ identity_hash 주의: 엔티티(PlaceEntity/FavoriteEntity) 스키마가 바뀌�
 androidTest 의 PetMapDatabaseAssetTest 가 실패한다.
 """
 import csv
+import difflib
 import datetime
 import math
 import os
@@ -294,6 +295,34 @@ def near(lat1, lng1, lat2, lng2, meters=150.0):
 SAME_BUILDING_METERS = 30.0
 # 동물약국도 인허가 데이터(fetch_hospitals.py --dataset=animal_pharmacies)와 표기가 갈린다("온누리약국" ↔ "온누리동물약국").
 SAME_BUILDING_CATEGORIES = ("HOSPITAL", "PHARMACY")
+# 같은 업종·같은 전화번호가 이 거리 안에 다른 이름으로 또 나오면 상호가 바뀐 같은 곳으로 본다
+SAME_PHONE_METERS = 50.0
+
+
+def name_variant(name_a, name_b, category="HOSPITAL"):
+    """두 이름이 서로의 변형(표기·지점명·체인명 차이)인지. 업종 일반어를 뗀 이름으로 본다:
+    한쪽이 다른 쪽에 통째로 들어 있거나("참" ⊂ "3층엔참", "센트럴" ⊂ "vi센트럴"), 2글자 이상 겹치고 그 길이가
+    짧은 쪽의 절반 이상이면 변형. "성남다온" ↔ "래온", "코끼리" ↔ "아빠와", "키다리" ↔ "송" 은 아니다."""
+    def loose(name):
+        n = re.sub(r"[^0-9A-Za-z가-힣]", "", name).lower()
+        for w in GENERIC_NAME_WORDS.get(category, ()):
+            n = n.replace(w, "")
+        return n
+
+    a, b = loose(name_a), loose(name_b)
+    if not a or not b:
+        return False
+    short, long_ = sorted((a, b), key=len)
+    if short in long_:
+        return True
+    m = difflib.SequenceMatcher(None, a, b, autojunk=False).find_longest_match(0, len(a), 0, len(b))
+    return m.size >= 2 and m.size * 2 >= len(short)
+
+
+def phone_key(phone):
+    """같은 번호 판정용 숫자열. 지역번호부터 적힌 번호만 쓴다 — 1588 같은 대표번호는 여러 지점이 함께 쓴다."""
+    digits = re.sub(r"\D", "", phone or "")
+    return digits if len(digits) >= 9 and digits[0] == "0" else ""
 GENERIC_NAME_WORDS = {
     "HOSPITAL": ("24시", "동물메디컬센터", "동물의료센터", "동물병원", "메디컬센터", "의료센터"),
     # "온누리"는 체인 표기("조은온누리약국" ↔ "조은약국")
@@ -545,7 +574,9 @@ def main():
     by_cell = {}  # grid_cell -> [(lat, lng, category, core_name)] (같은 건물·표기 다른 이름 판정용)
     # (정규화 이름, 도로명주소) — 데이터셋마다 좌표가 수백 m 어긋나도(지오코딩 차이) 이름·주소가 같으면 같은 곳
     by_name_addr = set()
-    for csv_path in csv_paths:
+    # (카테고리, 전화 숫자열) -> [[id, lat, lng, 파일 순번, 정규화 이름]] (상호가 바뀐 같은 곳 판정용)
+    by_phone = {}
+    for file_index, csv_path in enumerate(csv_paths):
         file_rows = read_rows(csv_path)
         if not file_rows:
             raise SystemExit(f"오류: {csv_path} 에 데이터 행이 없음")
@@ -555,7 +586,19 @@ def main():
                 f"오류: {csv_path} 에 동반 가능 여부 컬럼({' / '.join(PET_ALLOWED_COLUMNS)})이 없음 — "
                 "동반 가능 장소만 담는 앱 취지상 이 데이터셋은 넣을 수 없다"
             )
-        added = filtered = near_dups = addr_dups = building_dups = closed_dups = 0
+        added = filtered = near_dups = addr_dups = building_dups = closed_dups = renamed = 0
+        # 이 파일에 영업 중으로 실린 (카테고리, 정규화 이름) -> [(lat, lng)]. 앞 파일의 옛 상호가 여기에도
+        # 따로 살아 있으면(같은 건물의 두 사업자) 상호 변경으로 보지 않는다.
+        file_names = {}
+        for r in file_rows:
+            if (r.get(pet_col) or "").strip() != "Y":
+                continue
+            try:
+                pos = float((r.get("위도") or "").strip()), float((r.get("경도") or "").strip())
+            except ValueError:
+                continue
+            fkey = (category_name(r.get("카테고리3"), r.get("카테고리1")), normalize_name(clean_name(r.get("시설명"))))
+            file_names.setdefault(fkey, []).append(pos)
         for r in file_rows:
             if (r.get(pet_col) or "").strip() != "Y":
                 filtered += 1
@@ -588,6 +631,8 @@ def main():
                 continue
             core = core_name(name, category)
             ci, cj = grid_cell(lat, lng)
+            phone = clean_phone(meaningful(first_col(r, "전화번호", "시설 전화번호")))
+            pkey = phone_key(phone) if category in SAME_BUILDING_CATEGORIES else ""
             alias = category == "PHARMACY" and pharmacy_alias_dup(name)
             if category in SAME_BUILDING_CATEGORIES and any(
                 cat == category and (
@@ -598,6 +643,26 @@ def main():
                 for la, ln, cat, c in by_cell.get((ci + di, cj + dj), ())
             ):
                 building_dups += 1
+                continue
+            # 같은 전화번호가 앞 파일에 다른 이름으로 있고 그 이름이 이 파일에는 없다 → 상호가 바뀐 같은 곳.
+            # 앞 장소(id·동반 정보)는 그대로 두고 이름만 뒤 파일(인허가 = 현행 상호) 것으로 바꾼다.
+            # 기본 데이터셋은 갱신이 느려 옛 상호가 남고, 상호만 바꾼 곳은 폐업 기록이 없어 폐업 정리에도 안 걸린다.
+            # 표기만 다른 이름(name_variant)은 앞 이름을 유지하고 중복으로만 뺀다 — 인허가 등록명이 간판보다
+            # 낫다는 보장이 없다("VI센트럴동물병원" ↔ "센트럴"). "○○동물약국" 식 등록명도 마찬가지.
+            old = next((e for e in by_phone.get((category, pkey), ())
+                        if e[3] != file_index and near(lat, lng, e[1], e[2], SAME_PHONE_METERS)), None) if pkey else None
+            if old and not any(near(old[1], old[2], la, ln) for la, ln in file_names.get((category, old[4]), ())):
+                if alias or name_variant(name, rows[old[0]][1], category):
+                    building_dups += 1
+                    continue
+                kept = rows[old[0]]
+                rows[old[0]] = kept[:1] + (name,) + kept[2:-1] + (sort_key(name),)
+                old[4] = key
+                if key:
+                    by_name.setdefault(key, []).append((old[1], old[2]))
+                oi, oj = grid_cell(old[1], old[2])
+                by_cell.setdefault((oi, oj), []).append((old[1], old[2], category, core))
+                renamed += 1
                 continue
             road = normalize_sido(meaningful(r.get("도로명주소")) or (r.get("지번주소") or "").strip())
             lot = normalize_sido((r.get("지번주소") or "").strip())
@@ -621,7 +686,7 @@ def main():
             rows[pid] = (
                 pid, name, category, road,
                 lot, lat, lng,
-                clean_phone(meaningful(first_col(r, "전화번호", "시설 전화번호"))), meaningful(r.get("운영시간")),
+                phone, meaningful(r.get("운영시간")),
                 meaningful(r.get("휴무일")), clean_homepage(meaningful(first_col(r, "홈페이지", "웹사이트"))),
                 pet_size, restriction,
                 indoor, outdoor,
@@ -633,9 +698,12 @@ def main():
                 if addr:
                     by_name_addr.add((key, addr))
             by_cell.setdefault((ci, cj), []).append((lat, lng, category, core))
+            if pkey:
+                by_phone.setdefault((category, pkey), []).append([pid, lat, lng, file_index, key])
             added += 1
         print(f"  {os.path.basename(csv_path)}: 동반가능 Y 이외 제외 {filtered}건, 신규 반영 {added}건, "
               f"이름·150m 중복 제외 {near_dups}건, 같은 이름·주소 중복 제외 {addr_dups}건, 같은 건물·비슷한 이름 중복 제외 {building_dups}건"
+              + (f", 같은 전화·상호 변경 반영 {renamed}건" if renamed else "")
               + (f", 인허가 폐업 제외 {closed_dups}곳" if closed else ""))
 
     # 장소 id 안정화: 지우기 전에 이전 DB(기본은 덮어쓸 출력 파일)에서 같은 장소의 id 를 물려받는다

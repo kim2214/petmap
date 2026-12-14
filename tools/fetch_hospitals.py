@@ -220,15 +220,23 @@ def source_address(r):
     return (r.get("도로명주소") or "").strip() or (r.get("지번주소") or "").strip()
 
 
+def landline_area(digits):
+    """숫자열의 유선 지역번호("02", "031", "051"). 휴대전화(01x)·안심번호(050x)·인터넷전화(070)·080 과
+    지역번호 없는 번호는 None. 051~055(부산·울산·대구·경북·경남)는 지역번호다 — "05" 로 뭉뚱그려 빼면 안 된다."""
+    if len(digits) < 9 or digits[0] != "0" or digits[:2] in ("01", "07", "08") or digits.startswith("050"):
+        return None
+    return "02" if digits.startswith("02") else digits[:3]
+
+
 def district_area_codes(source_rows):
     """시/군/구별 지역번호: 같은 원본의 온전한 유선번호에서 센다.
     시/도만으로는 틀린다 — 광명·과천은 02, 부천은 032 를 쓴다. 표본이 적거나 갈리는 곳은 넣지 않는다."""
     counts = {}
     for r in source_rows:
         d = re.sub(r"\D", "", r.get("전화번호") or "")
-        if len(d) < 9 or d[0] != "0" or d[:2] in ("01", "05", "07"):
+        area = landline_area(d)
+        if area is None:
             continue
-        area = "02" if d.startswith("02") else d[:3]
         by_area = counts.setdefault(district(source_address(r)), {})
         by_area[area] = by_area.get(area, 0) + 1
     codes = {}

@@ -202,6 +202,30 @@ def same_phone(a, b):
     return len(a) >= 7 and a[-7:] == b[-7:]
 
 
+WELL_FORMED_PHONE = re.compile(r"0\d{1,3}-\d{3,4}-\d{4}|1[568]\d{2}-\d{4}")
+
+
+def area_code(phone):
+    """유선 지역번호("02", "031"). 휴대전화·안심번호·인터넷전화·대표번호는 지역이 없어 None."""
+    return lo.landline_area(re.sub(r"\D", "", phone or ""))
+
+
+def wrong_phone(current, info_phone, district_area):
+    """인허가 원본의 번호가 틀렸다고 볼 수 있어 약국 정보의 번호로 바꿔도 되는지.
+
+    - 번호 꼴이 깨졌다("02022088", "02087032720" — 자리가 빠지거나 남은 번호)
+    - 지역번호가 그 시/군/구의 것이 아닌데 약국 정보의 번호는 맞다(서대문구 약국의 052 번호)
+    꼴이 멀쩡하고 지역도 맞는 번호는 서로 달라도 건드리지 않는다 — 어느 쪽이 최신인지 알 수 없다.
+    """
+    if same_phone(current, info_phone) or not WELL_FORMED_PHONE.fullmatch(info_phone):
+        return False  # 약국 정보 쪽도 꼴이 깨졌으면("031023710052") 바꿔 봐야 틀린 번호다
+    # 하이픈만 없는 멀쩡한 번호("021112222")를 깨진 번호로 보지 않도록 꼴을 맞춘 뒤 판단한다
+    if not WELL_FORMED_PHONE.fullmatch(lo.format_phone(current)):
+        return True
+    mine, theirs = area_code(current), area_code(info_phone)
+    return bool(district_area and mine and mine != district_area and theirs == district_area)
+
+
 class InfoIndex:
     """약국 정보의 위치·이름 색인. 항목: (info, 위도, 경도, 정규화 이름, 핵심 이름, road_key)"""
 
@@ -291,7 +315,8 @@ def _distance_sq(lat, lng, entry):
 def enrich(rows, infos):
     """rows(빌드 입력 CSV 행)의 빈 칸을 채운다. 반환: 집계 dict."""
     index = InfoIndex(infos)
-    stats = {"rows": len(rows), "matched": 0, "hours": 0, "phone": 0}
+    stats = {"rows": len(rows), "matched": 0, "hours": 0, "phone": 0, "phone_fixed": 0}
+    areas = lo.district_area_codes(rows)  # 시/군/구 → 지역번호 (이 약국들의 번호에서 센 것)
     located = []
     for row in rows:
         try:
@@ -316,11 +341,14 @@ def enrich(rows, infos):
                 if not row.get("휴무일", "").strip():
                     row["휴무일"] = closed
                 stats["hours"] += 1
-        if not row.get("전화번호", "").strip():
-            phone = format_phone(info.get("tel", ""))
-            if phone:
-                row["전화번호"] = phone
-                stats["phone"] += 1
+        phone = format_phone(info.get("tel", ""))
+        current = row.get("전화번호", "").strip()
+        if phone and not current:
+            row["전화번호"] = phone
+            stats["phone"] += 1
+        elif phone and wrong_phone(current, phone, areas.get(lo.district(lo.source_address(row)))):
+            row["전화번호"] = phone
+            stats["phone_fixed"] += 1
     return stats
 
 
@@ -351,7 +379,7 @@ def main():
             w.writeheader()
             w.writerows(rows)
     print(f"✓ {target}: 약국 정보 {len(infos)}건과 대조 — {stats['rows']}곳 중 {stats['matched']}곳 일치, "
-          f"운영시간 {stats['hours']}곳·전화번호 {stats['phone']}곳 채움" + (" (dry-run, 저장 안 함)" if "--dry-run" in args else ""))
+          f"운영시간 {stats['hours']}곳·전화번호 {stats['phone']}곳 채움, 틀린 전화번호 {stats['phone_fixed']}곳 교정" + (" (dry-run, 저장 안 함)" if "--dry-run" in args else ""))
 
 
 if __name__ == "__main__":

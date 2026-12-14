@@ -142,5 +142,22 @@ class PhoneFormatTest(unittest.TestCase):
         self.assertEqual(f.district_area_codes(source), {"경기도 광명시": "02", "경기도 성남시": "031"})
 
 
+
+class LandlineAreaTest(unittest.TestCase):
+    def test_area_codes(self):
+        self.assertEqual("02", f.landline_area("0222377582"))
+        self.assertEqual("031", f.landline_area("0311234567"))
+        # 영남권 지역번호는 05x 다 — 예전엔 안심번호(050x)와 함께 빠져 지역번호 보충이 이 지역에서만 안 됐다
+        self.assertEqual("051", f.landline_area("0511234567"))
+        self.assertEqual("055", f.landline_area("0551234567"))
+
+    def test_numbers_without_area(self):
+        for digits in ("01012345678", "050712345678", "07012345678", "0801234567", "15881234", "1234567"):
+            self.assertIsNone(f.landline_area(digits), digits)
+
+    def test_busan_district_gets_its_area_code(self):
+        rows = [{"전화번호": f"051123456{i}", "도로명주소": "부산광역시 해운대구 센텀로 1"} for i in range(6)]
+        self.assertEqual({"부산광역시 해운대구": "051"}, f.district_area_codes(rows))
+
 if __name__ == "__main__":
     unittest.main()

@@ -302,5 +302,106 @@ class CleanContactTest(unittest.TestCase):
             self.assertEqual(b.clean_homepage(value), value)
 
 
+
+class RenamedPlaceTest(unittest.TestCase):
+    """같은 전화번호가 뒤 파일(인허가)에 다른 이름으로 나오면 상호가 바뀐 같은 곳이다 — 앞 장소의 이름만 바꾼다."""
+
+    HEADER = ["시설명", "카테고리1", "카테고리3", "위도", "경도", "도로명주소", "전화번호", "입장 가능 동물 크기",
+              "반려동물 동반 가능정보"]
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.out = os.path.join(self.dir, "out.db")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir)
+
+    def build(self, *files):
+        paths = []
+        for n, rows in enumerate(files):
+            path = os.path.join(self.dir, f"in{n}.csv")
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(self.HEADER)
+                w.writerows(rows)
+            paths.append(path)
+        old, sys.argv = sys.argv, ["build_db.py", "--data-date=2026-11-01", "--previous=none", *paths, self.out]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                b.main()
+        finally:
+            sys.argv = old
+        with sqlite3.connect(self.out) as db:
+            return db.execute("SELECT name, id, allowedPetSize, sortKey FROM places ORDER BY name").fetchall()
+
+    @staticmethod
+    def hospital(name, lat=37.5, lng=127.0, phone="02-549-0275", size=""):
+        return [name, "반려의료", "동물병원", str(lat), str(lng), "서울특별시 강남구 도산대로 213", phone, size, "Y"]
+
+    def test_renamed_place_keeps_id_and_pet_info_under_new_name(self):
+        places = self.build([self.hospital("24시 스마트동물병원", size="모두 가능")],
+                            [self.hospital("시그니처 동물의료센터", lat=37.5001)])
+        self.assertEqual(1, len(places))
+        name, pid, size, sort = places[0]
+        self.assertEqual("시그니처 동물의료센터", name)
+        self.assertEqual("24시 스마트동물병원_37.5_127.0", pid)  # 즐겨찾기·공유 링크가 이어진다
+        self.assertEqual("모두 가능", size)
+        self.assertEqual(b.sort_key("시그니처 동물의료센터"), sort)
+
+    def test_new_name_is_searchable(self):
+        self.build([self.hospital("24시 스마트동물병원")], [self.hospital("시그니처 동물의료센터")])
+        with sqlite3.connect(self.out) as db:
+            hit = db.execute("SELECT COUNT(*) FROM places_fts WHERE places_fts MATCH ?",
+                             (b.fts_index("시그니처"),)).fetchone()[0]
+        self.assertEqual(1, hit)
+
+    def test_both_names_active_in_later_file_are_two_places(self):
+        # 같은 건물의 병원과 부설 센터처럼 두 이름이 인허가에 모두 영업 중이면 상호 변경이 아니다
+        places = self.build([self.hospital("리본동물의료센터")],
+                            [self.hospital("리본동물의료센터"), self.hospital("리본동물영상센터", lat=37.5001)])
+        self.assertEqual(["리본동물영상센터", "리본동물의료센터"], [p[0] for p in places])
+
+    def test_same_phone_far_away_is_another_place(self):
+        places = self.build([self.hospital("가온동물병원")], [self.hospital("가온동물의료센터", lat=37.51)])
+        self.assertEqual(2, len(places))
+
+    def test_same_phone_within_one_file_is_left_alone(self):
+        places = self.build([self.hospital("21세기동물병원"), self.hospital("한솔동물병원", lat=37.5001)])
+        self.assertEqual(2, len(places))
+
+    def test_shared_hotline_is_not_a_rename(self):
+        places = self.build([self.hospital("체인동물병원 강남점", phone="1588-1234")],
+                            [self.hospital("다른동물병원", lat=37.5001, phone="1588-1234")])
+        self.assertEqual(2, len(places))
+
+    def test_other_categories_are_not_merged_by_phone(self):
+        cafe = ["행복카페", "반려동물식당카페", "카페", "37.5", "127.0", "서울특별시 강남구 도산대로 213", "02-549-0275", "", "Y"]
+        other = ["다른카페", "반려동물식당카페", "카페", "37.5001", "127.0", "서울특별시 강남구 도산대로 213", "02-549-0275", "", "Y"]
+        self.assertEqual(2, len(self.build([cafe], [other])))
+
+    def test_name_variant_keeps_the_earlier_name(self):
+        # 표기만 다른 이름이면 인허가 등록명으로 바꾸지 않는다 — 중복으로만 뺀다
+        places = self.build([self.hospital("VI센트럴동물병원")], [self.hospital("센트럴", lat=37.5001)])
+        self.assertEqual(["VI센트럴동물병원"], [p[0] for p in places])
+
+    def test_name_variant(self):
+        self.assertTrue(b.name_variant("VI센트럴동물병원", "센트럴"))
+        self.assertTrue(b.name_variant("풍산사랑약국 이마트 풍산점", "풍산사랑약국", "PHARMACY"))
+        self.assertTrue(b.name_variant("24시 일산우리 동물의료센터", "24일산우리동물병원"))
+        self.assertTrue(b.name_variant("3층엔 참약국", "참약국", "PHARMACY"))  # 한 글자 이름도 통째로 들어 있으면 변형
+        self.assertTrue(b.name_variant("휴베이스 수약국", "수약국", "PHARMACY"))
+        self.assertFalse(b.name_variant("성남다온동물병원", "래온동물병원"))
+        self.assertFalse(b.name_variant("코끼리 동물병원", "아빠와 동물병원"))
+        self.assertFalse(b.name_variant("키다리약국", "송약국", "PHARMACY"))
+        self.assertFalse(b.name_variant("동물병원", "센트럴"))  # 일반어뿐인 이름은 비교할 것이 없다
+
+    def test_phone_key(self):
+        self.assertEqual("025490275", b.phone_key("02-549-0275"))
+        self.assertEqual("", b.phone_key("1588-1234"))
+        self.assertEqual("", b.phone_key(None))
+        self.assertEqual("", b.phone_key("549-0275"))
+
+
 if __name__ == "__main__":
     unittest.main()

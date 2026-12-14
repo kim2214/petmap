@@ -205,6 +205,36 @@ class EnrichTest(unittest.TestCase):
         self.assertIsNone(ph.road_key("서울특별시 성동구 행당동 14-1"))
         self.assertIsNone(ph.road_key(""))
 
+    def test_malformed_licence_phone_is_replaced(self):
+        rows = [target(전화번호="02022088")]  # 자리가 빠진 번호
+        stats = ph.enrich(rows, [info(tel="02-2088-1029", **self.HOURS)])
+        self.assertEqual(rows[0]["전화번호"], "02-2088-1029")
+        self.assertEqual(stats["phone_fixed"], 1)
+
+    def test_phone_with_other_regions_area_code_is_replaced(self):
+        # 종로구 약국들의 번호는 02 인데 이 약국만 052(울산) — 약국 정보의 02 번호로 바꾼다
+        neighbours = [target(name=f"이웃약국{i}", lat=37.60 + i * 0.01, 전화번호=f"02-700-000{i}") for i in range(6)]
+        rows = neighbours + [target(전화번호="052-244-1221")]
+        ph.enrich(rows, [info(tel="02-313-2288", **self.HOURS)])
+        self.assertEqual(rows[-1]["전화번호"], "02-313-2288")
+
+    def test_plausible_but_different_phone_is_kept(self):
+        # 꼴도 지역번호도 멀쩡하면 어느 쪽이 최신인지 알 수 없다 — 인허가 번호를 그대로 둔다
+        neighbours = [target(name=f"이웃약국{i}", lat=37.60 + i * 0.01, 전화번호=f"02-700-000{i}") for i in range(6)]
+        rows = neighbours + [target(전화번호="02-999-8888")]
+        stats = ph.enrich(rows, [info(tel="02-313-2288", **self.HOURS)])
+        self.assertEqual(rows[-1]["전화번호"], "02-999-8888")
+        self.assertEqual(stats["phone_fixed"], 0)
+
+    def test_wrong_phone_rules(self):
+        self.assertTrue(ph.wrong_phone("02087032720", "032-123-4567", "032"))
+        self.assertFalse(ph.wrong_phone("02-123-4567", "0212345678", "02"))          # 같은 번호
+        self.assertFalse(ph.wrong_phone("02022088", "031-02-371-0052", "02"))         # 바꿀 번호도 깨짐
+        self.assertFalse(ph.wrong_phone("010-1234-5678", "02-313-2288", "02"))        # 휴대전화는 지역이 없다
+        self.assertFalse(ph.wrong_phone("1588-1234", "02-313-2288", "02"))            # 대표번호
+        self.assertFalse(ph.wrong_phone("031-111-2222", "02-313-2288", None))         # 그 지역 번호를 모름
+        self.assertFalse(ph.wrong_phone("031-111-2222", "033-313-2288", "02"))        # 약국 정보도 그 지역이 아님
+
     def test_bad_phone_is_ignored(self):
         rows = [target()]
         ph.enrich(rows, [info(tel="-", **self.HOURS)])
