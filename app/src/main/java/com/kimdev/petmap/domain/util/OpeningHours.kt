@@ -10,6 +10,9 @@ import java.time.LocalDateTime
  *  - "매일 10:00~22:00", "10:00 - 21:00"
  *  - "월~금 09:00~18:00, 토 09:00~14:00"  (요일범위 + 복수 구간)
  *  - "월~수, 금 09:00~20:00"  (시간 없는 요일 세그먼트는 다음 세그먼트의 시간을 상속)
+ *  - "월~금, 09:30~19:00, 토 09:30~16:00"  (요일과 시간 사이에 쉼표 — 시간은 앞 요일의 것)
+ *  - "월~금 09:00~19:00 토 09:00~14:00", "월~금 10:00~19:00. 토 10:00~16:00"  (쉼표 없이 이어진 요일)
+ *  - "월~토 10:00~07:00"  (오전에 열어 오전에 닫는 표기는 오후 7시를 12시간제로 적은 것으로 본다)
  *  - "토~일, 법정공휴일 08:30~13:30"  (공휴일 표기는 요일로 배정하지 않음)
  *  - "매일 15:00~11:00", "18:00~25:00"  (자정 넘김 — 넘긴 부분은 시작한 요일의 영업으로 본다)
  *  - "월~금 10:00~19:00, 토 변동"  (시간 없는 요일 세그먼트는 그 요일 판단불가, "금 휴진"이면 휴무)
@@ -46,6 +49,20 @@ object OpeningHours {
 
     private const val DAY_MINUTES = 24 * 60
 
+    // 요일 표기 한 덩어리: "월", "토~일", "월·수", "화요일", "매일", "법정공휴일"
+    private const val DAY_TOKEN =
+        """(?:[월화수목금토일](?:요일)?(?:\s*[~\-·/]\s*[월화수목금토일](?:요일)?)*|매일|평일|주말|(?:법정)?\s*공휴일)"""
+
+    // 쉼표 없이 이어진 요일 구간의 경계: 시간 범위 뒤에 (요일 표기 + 시간/휴무/변동)이 바로 이어지는 자리.
+    // "월~금 09:00~19:15 토 09:00~14:15", "월~금 10:00~19:00. 토 10:00~16:00", "… 토 09:00~17:00 법정공휴일 09:00~13:00"
+    private val RUN_ON_BOUNDARY = Regex(
+        """(?<=\d:\d{2})[\s.;/·]+(?=""" + DAY_TOKEN + """\s*(?:\d{1,2}:\d{2}|휴무|휴진|휴관|휴업|정기휴일|변동))"""
+    )
+
+    // 12시간제 오타 판정 기준: 정오 이전에 열고, 여는 시각보다 이른 오전 4시 이후에 닫는 구간
+    private const val NOON = 12 * 60
+    private const val EARLIEST_MISTYPED_CLOSE = 4 * 60
+
     /**
      * 요일 하루치 표. [hours] 는 영업 구간 표기("09:00~18:00" 또는 "24시간"),
      * [breaks] 는 브레이크/휴게 구간, [isClosed] 는 정기휴무 여부.
@@ -79,9 +96,14 @@ object OpeningHours {
         val isClosedMarker: Boolean get() = isTimeless && CLOSED_KEYWORDS.any { raw.contains(it) }
     }
 
-    private fun MatchResult.toMinutes(): Pair<Int, Int> =
-        (groupValues[1].toInt() * 60 + groupValues[2].toInt()) to
-            (groupValues[3].toInt() * 60 + groupValues[4].toInt())
+    private fun MatchResult.toMinutes(): Pair<Int, Int> {
+        val open = groupValues[1].toInt() * 60 + groupValues[2].toInt()
+        val close = groupValues[3].toInt() * 60 + groupValues[4].toInt()
+        // "10:00~07:00"(미용실·병원·용품점에 흔하다)은 밤샘 영업이 아니라 오후 7시를 12시간제로 적은 것이다.
+        // 그대로 읽으면 새벽 내내 영업중이 된다. 오후에 여는 "15:00~11:00"(숙박)·"18:00~02:00" 은 해당 없다.
+        val mistyped = open <= NOON && close < open && close >= EARLIEST_MISTYPED_CLOSE
+        return open to if (mistyped) close + NOON else close
+    }
 
     /** 세그먼트에서 첫 브레이크/정보성 키워드 앞까지 = 영업 시간대 파트 */
     private fun operatingPart(seg: String): String {
@@ -99,7 +121,7 @@ object OpeningHours {
         }
 
     private fun parseSegments(operatingTime: String): List<Segment> {
-        val segs = operatingTime.split(",").map { seg ->
+        val segs = operatingTime.split(",").flatMap { it.split(RUN_ON_BOUNDARY) }.map { seg ->
             val open = operatingPart(seg)
             val openMatches = TIME.findAll(open).toList()
             val breaks = breakMatches(seg)
@@ -124,6 +146,12 @@ object OpeningHours {
                     openTexts = next.openTexts,
                     alwaysOpen = next.alwaysOpen,
                 )
+                // "월~금, 09:30~19:00, 토 09:30~16:00" — 요일 없이 시간만 있는 뒤 세그먼트는 이 요일의 시간이다.
+                // 따로 두면 "요일 표기 없음 = 매일"로 읽혀 토·일에도 평일 시간이 적용된다.
+                if (!next.isTimeless && !hasDaySignal(next.raw) && !next.raw.contains("공휴일")) {
+                    segs[i] = segs[i].copy(breakRanges = next.breakRanges, breakTexts = next.breakTexts)
+                    segs.removeAt(i + 1)
+                }
             }
         }
         return segs

@@ -317,4 +317,79 @@ class OpeningHoursTest {
         assertEquals(false, OpeningHours.isOpenNow(ot, "매주 일요일, 법정공휴일", at(30, 2)))
         assertEquals(false, OpeningHours.isOpenNow(ot, null, at(27, 21)))                        // 목 21시
     }
+
+    // 2024-06-24(월) ~ 30(일)
+    @Test fun `요일과 시간 사이에 쉼표 - 시간은 앞 요일의 것`() {
+        val ot = "월~금, 09:30~19:00, 토 09:30~16:00"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(24, 18)))    // 월 18시
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(29, 15)))    // 토 15시
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(29, 17)))   // 토 17시 — 평일 시간이 토요일에 붙지 않는다
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(30, 10)))   // 일 — 휴무일 표기가 없어도 영업 아님
+        val table = OpeningHours.weeklySchedule(ot, null)!!
+        assertEquals("09:30~19:00", table[0].hours)
+        assertEquals("09:30~16:00", table[5].hours)
+        assertEquals(null, table[6].hours)
+    }
+
+    @Test fun `요일과 시간 사이에 쉼표 - 뒤 구간도 같은 표기`() {
+        val ot = "월~금 07:00~23:00, 토~일, 09:00~23:00"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(24, 7, 30)))   // 월 07:30
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(29, 7, 30)))  // 토 07:30
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(30, 22)))      // 일 22시
+    }
+
+    @Test fun `요일 없는 첫 구간은 여전히 매일`() {
+        val ot = "09:00~18:00, 토 09:00~13:00"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(24, 17)))
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(30, 17)))
+    }
+
+    @Test fun `쉼표 없이 이어진 요일 구간`() {
+        val ot = "월~금 09:00~19:15 토 09:00~14:15"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(29, 10)))    // 토 10시 — 예전엔 영업종료
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(29, 15)))   // 토 15시
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(24, 18)))    // 월 18시
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(30, 10)))   // 일
+        val table = OpeningHours.weeklySchedule(ot, null)!!
+        assertEquals("09:00~19:15", table[0].hours)
+        assertEquals("09:00~14:15", table[5].hours)
+    }
+
+    @Test fun `마침표로 이어진 요일 구간과 세 구간`() {
+        assertEquals(true, OpeningHours.isOpenNow("월~금 10:00~19:00. 토 10:00~16:00", null, at(29, 11)))
+        assertEquals(false, OpeningHours.isOpenNow("월~금 10:00~19:00. 토 10:00~16:00", null, at(29, 17)))
+        val ot = "월~금 08:00~19:00 토 08:00~16:00 일 11:00~18:00"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(30, 12)))
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(30, 9)))
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(29, 17)))
+    }
+
+    @Test fun `쉼표 없이 이어진 공휴일 구간은 요일 시간으로 쓰지 않는다`() {
+        val ot = "월~금 09:00~20:30 토 09:00~17:00 법정공휴일 09:00~13:00"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(24, 20)))    // 월 20시 — 공휴일 13시 마감과 무관
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(29, 16)))    // 토 16시
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(30, 10)))   // 일
+        assertEquals("09:00~20:30", OpeningHours.weeklySchedule(ot, null)!![0].hours)
+    }
+
+    @Test fun `쉼표 없는 브레이크타임은 요일 경계로 나누지 않는다`() {
+        val ot = "매일 11:00~21:00 브레이크타임 15:00~17:00"
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(24, 16)))
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(24, 18)))
+    }
+
+    @Test fun `오전에 열어 오전에 닫는 표기는 12시간제 오타로 본다`() {
+        val ot = "월~토 10:00~07:00"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(24, 18)))     // 월 18시
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(24, 20)))    // 월 20시 — 오후 7시 마감
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(25, 3)))     // 화 새벽 3시 — 밤샘 영업이 아니다
+        assertEquals(false, OpeningHours.isOpenNow("월~금 09:00~07:30, 토 09:00~16:00", null, at(29, 5)))
+    }
+
+    @Test fun `오후에 여는 자정 넘김은 그대로 밤샘 영업`() {
+        assertEquals(true, OpeningHours.isOpenNow("매일 15:00~11:00", null, at(25, 3)))    // 숙박
+        assertEquals(true, OpeningHours.isOpenNow("매일 18:00~02:00", null, at(25, 1)))
+        assertEquals(true, OpeningHours.isOpenNow("매일 09:00~02:00", null, at(25, 1)))    // 새벽 4시 전 마감은 밤샘
+        assertEquals(true, OpeningHours.isOpenNow("매일 00:00~00:00", null, at(25, 3)))    // 종일
+    }
 }
