@@ -108,8 +108,12 @@ fun PetMapNavHost(
             LicensesScreen(onBack = dropUnlessResumed { navController.popBackStack() })
         }
         composable(Routes.ONBOARDING) {
-            // 설정 → "온보딩 다시 보기"에서 '시작하기'를 두 번 누르면 설정까지 pop 되던 것을 막는다
-            OnboardingScreen(onFinish = dropUnlessResumed { navController.popBackStack() })
+            // 설정 → "온보딩 다시 보기"에서 '시작하기'를 두 번 누르면 설정까지 pop 되던 것을 막는다.
+            // dropUnlessResumed 는 쓰지 않는다 — 권한 다이얼로그 결과 콜백은 화면이 RESUMED 로 돌아오기 전에
+            // 와서 호출이 버려지고, 온보딩이 닫히지 않는다.
+            OnboardingScreen(onFinish = {
+                if (navController.currentDestination?.route == Routes.ONBOARDING) navController.popBackStack()
+            })
         }
         composable(
             route = Routes.DETAIL_PATTERN,

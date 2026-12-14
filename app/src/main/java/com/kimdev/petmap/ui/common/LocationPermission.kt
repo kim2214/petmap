@@ -6,7 +6,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.LaunchedEffect
@@ -71,11 +70,17 @@ class LocationPermissionController internal constructor(
      * 물론 "지도에서 보기"로 push 된 포커스 지도(별도 백스택 엔트리)나 다음 콜드 스타트에서도 다시 묻지 않는다.
      * Android 11+ 는 두 번째 거부를 영구 거부로 보므로, 자동 요청이 두 번 뜨면 그것만으로 권한이 막힌다.
      * 영구 거부 상태에서는 다이얼로그를 띄우지 않는다.
+     *
+     * 온보딩 마지막 장의 "시작하기"도 이 경로를 쓴다 — 온보딩에서 물었으면 곧바로 뜨는 지도가 또 묻지 않고,
+     * 이미 한 번 물은 뒤 "온보딩 다시 보기"에서는 다시 묻지 않는다.
+     *
+     * @return 시스템 권한 다이얼로그를 띄웠으면 true (결과는 onResult 로 온다). 이미 허용됐거나 물은 적이 있으면 false.
      */
-    fun requestOnFirstEntry() {
-        if (granted || requestedOnce()) return
+    fun requestOnFirstEntry(): Boolean {
+        if (granted || requestedOnce()) return false
         markRequested()
         permissions.launchMultiplePermissionRequest()
+        return true
     }
 }
 
@@ -92,8 +97,9 @@ fun rememberLocationPermission(
     val context = LocalContext.current
     // 자동 요청을 이미 했는지는 앱 단위로 기억한다(SharedPreferences). rememberSaveable 만으로는 화면(백스택
     // 엔트리)마다 초기화돼 포커스 지도·콜드 스타트에서 또 묻고, 두 번째 거부가 영구 거부가 된다.
+    // 화면마다 사본을 두지 않고 매번 prefs 를 읽는다 — 사본을 두면 다른 화면(온보딩 다시 보기)이 물은 것을
+    // 백스택에 남아 있던 지도가 모르고 돌아왔을 때 또 묻는다. prefs 는 메모리에 올라 있어 읽기가 싸다.
     val prefs = remember(context) { context.getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE) }
-    var requestedOnce by rememberSaveable { mutableStateOf(prefs.getBoolean(KEY_ASKED_ONCE, false)) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     val permissions = rememberMultiplePermissionsState(
         listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
@@ -110,11 +116,8 @@ fun rememberLocationPermission(
     return remember(permissions) {
         LocationPermissionController(
             permissions = permissions,
-            requestedOnce = { requestedOnce },
-            markRequested = {
-                requestedOnce = true
-                prefs.edit { putBoolean(KEY_ASKED_ONCE, true) }
-            },
+            requestedOnce = { prefs.getBoolean(KEY_ASKED_ONCE, false) },
+            markRequested = { prefs.edit { putBoolean(KEY_ASKED_ONCE, true) } },
             showSettingsDialog = { showSettingsDialog = true },
         )
     }

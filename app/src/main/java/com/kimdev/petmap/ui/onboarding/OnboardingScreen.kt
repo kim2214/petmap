@@ -1,6 +1,5 @@
 package com.kimdev.petmap.ui.onboarding
 
-import android.Manifest
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
@@ -50,9 +49,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
-import com.google.accompanist.permissions.ExperimentalPermissionsApi
-import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import com.kimdev.petmap.R
+import com.kimdev.petmap.ui.common.rememberLocationPermission
 import com.kimdev.petmap.ui.theme.LocalIsDarkTheme
 import kotlinx.coroutines.launch
 
@@ -113,7 +111,6 @@ private val pages = listOf(
     ),
 )
 
-@OptIn(ExperimentalPermissionsApi::class)
 @Composable
 fun OnboardingScreen(onFinish: () -> Unit) {
     val pagerState = rememberPagerState(pageCount = { pages.size })
@@ -123,8 +120,10 @@ fun OnboardingScreen(onFinish: () -> Unit) {
 
     // 마지막 페이지(위치 안내)의 "시작하기"에서 권한을 요청한다.
     // 허용/거부와 무관하게 온보딩은 종료 — 거부해도 앱은 정상 동작한다(거리 기능만 제한).
-    val locationPermissions = rememberMultiplePermissionsState(
-        listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+    // 지도와 같은 컨트롤러를 써서 "한 번 물었음"을 함께 남긴다. 따로 요청하면 여기서 거부한 직후 지도가
+    // 첫 진입 자동 요청으로 또 묻고, Android 11+ 에서는 그 두 번째 거부가 영구 거부가 된다.
+    val locationPermission = rememberLocationPermission(
+        settingsMessage = stringResource(R.string.location_message_map),
     ) { onFinish() }
 
     // 뒤로가기: 이전 페이지로. 첫 페이지에선 건너뛰기와 동일하게 완료 처리 —
@@ -199,10 +198,12 @@ fun OnboardingScreen(onFinish: () -> Unit) {
 
         Button(
             onClick = {
-                when {
-                    !isLast -> scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
-                    locationPermissions.allPermissionsGranted -> onFinish()
-                    else -> locationPermissions.launchMultiplePermissionRequest() // 콜백에서 onFinish
+                if (!isLast) {
+                    scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                } else {
+                    // 요청을 띄웠으면 결과 콜백에서 onFinish. 이미 허용됐거나 전에 물은 적이 있으면(다시 보기) 바로 끝낸다
+                    val asked = locationPermission.requestOnFirstEntry()
+                    if (!asked) onFinish()
                 }
             },
             modifier = Modifier
