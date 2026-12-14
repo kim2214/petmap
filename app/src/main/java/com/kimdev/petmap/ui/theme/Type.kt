@@ -6,9 +6,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import com.kimdev.petmap.R
 
-/** 나눔스퀘어라운드 (둥근 친근한 톤). 보유 굵기: Light/Regular/Bold/ExtraBold */
+/**
+ * 나눔스퀘어라운드 (둥근 친근한 톤). 보유 굵기: Regular/Bold/ExtraBold.
+ * Light 는 쓰는 곳이 없어 뺐다(약 1MB) — 선언만 있어도 리소스 축소가 파일을 남긴다. 300 이하 굵기는 Regular 로 그려진다.
+ */
 val NanumSquareRound = FontFamily(
-    Font(R.font.nanum_square_round_light, FontWeight.Light),
     Font(R.font.nanum_square_round_regular, FontWeight.Normal),
     Font(R.font.nanum_square_round_regular, FontWeight.Medium),     // 500 → Regular 대체
     Font(R.font.nanum_square_round_bold, FontWeight.SemiBold),      // 600 → Bold 대체
