@@ -22,7 +22,7 @@
 
 ## 🛠️ 기술 스택
 
-- **빌드 툴체인**: AGP 9.x · Gradle 9.6.1 · Kotlin 2.3 · KSP 2.3 · Hilt 2.60 · Room 2.8 (정확한 버전은 `gradle/libs.versions.toml`)
+- **빌드 툴체인**: AGP 9.x · Gradle 9.6.1 · Kotlin 2.3 · KSP 2.3 · Hilt 2.61 · Room 2.8 (정확한 버전은 `gradle/libs.versions.toml`)
 - **언어/UI**: Kotlin, Jetpack Compose, Material3
 - **아키텍처**: 단일 Activity + Compose Navigation, MVVM + Repository, 계층 분리(`data` / `domain` / `ui`)
 - **DI**: Hilt
