@@ -35,7 +35,9 @@ import java.util.zip.GZIPOutputStream
  * 원격 데이터 갱신 계약 (실기기): 실제 에셋 DB 를 변형해 file:// "원격"으로 게시하고 교체를 검증한다.
  *  - 새 데이터면 places·FTS·meta 가 통째로 바뀌고 즐겨찾기는 남는다.
  *  - 매니페스트 없음/같은 기준일 → 받지 않음.
+ *  - 더 이른 기준일 → 받지 않음(되돌아가지 않는다).
  *  - SHA-256·identity_hash 불일치, 장소 수 급감 → 실패하고 기존 데이터 유지.
+ *  - 매니페스트와 내용이 다름(파일 크기·기준일·장소 수), FTS 색인 행 수 어긋남, 깨진 DB 파일 → 실패하고 기존 데이터 유지.
  *  - 다운로드 중 취소 → 곧바로 멈추고 기존 데이터 유지, 다음 갱신은 정상.
  *  - 교체 트랜잭션 도중 취소·실패 → 롤백되어 places·FTS·meta 가 모두 이전 그대로(조인 포함), 다음 갱신은 정상.
  */
@@ -134,6 +136,57 @@ class PlaceDataUpdaterImplTest {
         // 파일을 지워도 결과가 같다 → 기준일 비교만으로 끝나고 내려받지 않는다
         File(remoteRoot, identityHash).listFiles { f -> f.name.endsWith(".gz") }!!.forEach { it.delete() }
         assertEquals(DataUpdateResult.UpToDate, updater.update())
+    }
+
+    @Test
+    fun olderDate_isUpToDate() = runBlocking {
+        publish(assetDate.minusDays(1)) {}
+        assertEquals(DataUpdateResult.UpToDate, updater.update())
+        assertEquals(assetDate.toString(), db.metaDao().get(MetaEntity.KEY_DATA_DATE))
+    }
+
+    @Test
+    fun sizeMismatch_failsAndKeepsData() = runBlocking {
+        // 실제 파일이 매니페스트보다 작다(잘린 업로드). 더 큰 쪽은 다운로드 상한에서 걸린다
+        publish(NEW_DATE, manifest = { it.copy(size = it.size + 1) }) {}
+        assertFailedAndUnchanged()
+    }
+
+    @Test
+    fun largerThanManifest_failsAndKeepsData() = runBlocking {
+        publish(NEW_DATE, manifest = { it.copy(size = it.size - 1) }) {}
+        assertFailedAndUnchanged()
+    }
+
+    @Test
+    fun dataDateMismatch_failsAndKeepsData() = runBlocking {
+        // 매니페스트만 새 날짜이고 DB 안의 기준일은 다르다 → 받으면 매번 다시 받게 되므로 거부
+        publish(NEW_DATE, manifest = { it.copy(date = NEW_DATE.plusDays(1)) }) {}
+        assertFailedAndUnchanged()
+    }
+
+    @Test
+    fun placeCountMismatch_failsAndKeepsData() = runBlocking {
+        publish(NEW_DATE, manifest = { it.copy(placeCount = it.placeCount + 1) }) {}
+        assertFailedAndUnchanged()
+    }
+
+    @Test
+    fun ftsRowCountMismatch_failsAndKeepsData() = runBlocking {
+        // 색인만 일부 빠진 DB — 받으면 그 장소들이 검색에서 사라진다
+        publish(NEW_DATE) { src ->
+            src.execSQL("DELETE FROM places_fts WHERE docid IN (SELECT rowid FROM places ORDER BY rowid LIMIT 5)")
+        }
+        assertFailedAndUnchanged()
+    }
+
+    @Test
+    fun corruptDatabaseFile_failsAndKeepsData() = runBlocking {
+        // SHA 는 맞지만(게시 시점에 이미 깨진 파일) SQLite 로 읽히지 않는다
+        publish(NEW_DATE, corrupt = true) {}
+        assertFailedAndUnchanged()
+        // 실패 뒤에도 작업 파일은 남지 않는다
+        assertTrue(File(context.cacheDir, "data_update").exists().not())
     }
 
     @Test
@@ -271,7 +324,13 @@ class PlaceDataUpdaterImplTest {
      * 에셋 DB 사본을 [edit] 로 변형하고 기준일을 [date] 로 바꿔 tools/publish_db.py 와 같은 구조로 게시한다.
      * [sha256] 을 주면 매니페스트에 그 값을 적는다(무결성 실패 시뮬레이션).
      */
-    private fun publish(date: LocalDate, sha256: String? = null, edit: (SQLiteDatabase) -> Unit) {
+    private fun publish(
+        date: LocalDate,
+        sha256: String? = null,
+        corrupt: Boolean = false,
+        manifest: (ManifestFields) -> ManifestFields = { it },
+        edit: (SQLiteDatabase) -> Unit,
+    ) {
         val dir = File(remoteRoot, identityHash).apply { mkdirs() }
         val dbFile = File(remoteRoot, "candidate.db")
         context.assets.open("petmap.db").use { input -> dbFile.outputStream().use { input.copyTo(it) } }
@@ -282,16 +341,27 @@ class PlaceDataUpdaterImplTest {
         val placeCount = SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { src ->
             src.rawQuery("SELECT COUNT(*) FROM places", null).use { it.moveToFirst(); it.getInt(0) }
         }
+        if (corrupt) {
+            // 헤더 뒤 앞쪽 페이지들을 쓰레기 값으로 덮는다
+            java.io.RandomAccessFile(dbFile, "rw").use { f ->
+                f.seek(100)
+                f.write(ByteArray(64 * 1024) { 0x5A })
+            }
+        }
         val name = "petmap-$date.db.gz"
         val gz = File(dir, name)
         GZIPOutputStream(gz.outputStream()).use { out -> dbFile.inputStream().use { it.copyTo(out) } }
         dbFile.delete()
         val sha = sha256 ?: MessageDigest.getInstance("SHA-256").digest(gz.readBytes())
             .joinToString("") { "%02x".format(it) }
+        val m = manifest(ManifestFields(date, gz.length(), placeCount))
         File(dir, "manifest.json").writeText(
-            """{"dataDate":"$date","file":"$name","sha256":"$sha","size":${gz.length()},"placeCount":$placeCount}""",
+            """{"dataDate":"${m.date}","file":"$name","sha256":"$sha","size":${m.size},"placeCount":${m.placeCount}}""",
         )
     }
+
+    /** 매니페스트에 적을 값 — 테스트가 실제 파일과 어긋나게 바꿔 검증 분기를 탄다 */
+    private data class ManifestFields(val date: LocalDate, val size: Long, val placeCount: Int)
 
     private companion object {
         const val TEST_DB = "updater-test.db"
