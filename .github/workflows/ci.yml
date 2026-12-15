@@ -79,9 +79,18 @@ jobs:
 
   # androidTest (PetMapDatabaseAssetTest 의 identity_hash 가드, Room DAO/FTS 등)를 에뮬레이터에서 실행.
   # 로컬 실기기는 스토어 설치본과의 서명 충돌로 설치가 막히는 일이 잦아, CI 가 유일한 상시 실행 지점이다.
+  #
+  # API 두 곳에서 돈다 — 기기에 실린 SQLite 가 API 마다 달라서다. 원격 갱신의 무결성 검사(quick_check)가
+  # API 35+ 의 SQLite 에서만 실패한 적이 있는데(PlaceDataUpdaterImpl.runUpdate 주석), 34 하나로는 못 잡는다.
   androidTest:
+    name: androidTest (API ${{ matrix.api-level }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      # 한쪽이 실패해도 다른 쪽 결과를 본다 (API 에 따라 갈리는 실패인지 가리려면 둘 다 필요)
+      fail-fast: false
+      matrix:
+        api-level: [34, 36]
     steps:
       - uses: actions/checkout@v7
 
@@ -103,10 +112,11 @@ jobs:
 
       # 테스트가 Room/파일시스템만 쓰므로 Play Services 없는 이미지(google_apis)로 충분.
       # API 34: 안정적이고 이미지가 가벼움 (minSdk 24 / targetSdk 37 사이의 중간 검증점).
+      # API 36: 최신 SQLite(FTS4 quick_check·WAL 동작) 검증점.
       - name: 계측 테스트 (connectedDebugAndroidTest)
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: ${{ matrix.api-level }}
           arch: x86_64
           target: google_apis
           disable-animations: true
@@ -116,6 +126,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: androidtest-reports
+          name: androidtest-reports-api${{ matrix.api-level }}
           path: app/build/reports/androidTests/
           if-no-files-found: ignore

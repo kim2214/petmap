@@ -24,6 +24,9 @@ updates:
       # 열지 못함 — 2026-08 9.3.1 범프로 실제 발생). Studio 업데이트와 함께 수동으로 올린다.
       - dependency-name: "com.android.application"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # :baselineprofile 의 플러그인. 같은 version.ref(agp)를 쓰므로 이쪽으로 PR 이 열려도 AGP 가 올라간다.
+      - dependency-name: "com.android.test"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       # AndroidX/Compose 계열은 상호 호환 버전을 묶어서 올린다
       androidx:
