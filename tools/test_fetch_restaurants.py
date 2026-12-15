@@ -74,5 +74,51 @@ class SaveCacheTest(unittest.TestCase):
             self.assertEqual(os.listdir(d), ["cache.json"])
 
 
+class FakeGeocoder:
+    providers = [("fake", None)]
+
+    def __init__(self, answers):
+        self.answers, self.asked = answers, []
+
+    def geocode(self, q):
+        self.asked.append(q)
+        a = self.answers[q]
+        return a.pop(0) if isinstance(a, list) else a  # 목록이면 물을 때마다 다음 답
+
+
+@mock.patch.object(fr.time, "sleep", lambda _: None)
+@mock.patch.object(fr, "save_cache", lambda cache, path: None)
+class FillCacheTest(unittest.TestCase):
+    def test_transient_address_is_asked_again_and_recovers(self):
+        g = FakeGeocoder({"a": HIT, "b": [fr.TRANSIENT, HIT]})
+        cache = {}
+        self.assertEqual(fr.fill_cache(["a", "b"], cache, "x", g), [])
+        self.assertEqual(g.asked, ["a", "b", "b"])
+        self.assertEqual(cache, {"a": list(HIT), "b": list(HIT)})
+
+    def test_still_transient_is_returned_and_not_cached(self):
+        g = FakeGeocoder({"a": None, "b": [fr.TRANSIENT, fr.TRANSIENT, fr.TRANSIENT]})
+        cache = {}
+        self.assertEqual(fr.fill_cache(["a", "b"], cache, "x", g), ["b"])
+        self.assertEqual(cache, {"a": None})
+
+    def test_cached_addresses_are_not_asked(self):
+        g = FakeGeocoder({})
+        self.assertEqual(fr.fill_cache(["a"], {"a": None}, "x", g), [])
+        self.assertEqual(g.asked, [])
+
+
+class TransientStopTest(unittest.TestCase):
+    def test_nothing_undecided_continues(self):
+        self.assertIsNone(fr.transient_stop(0, "음식점", allow=False))
+
+    def test_undecided_stops(self):
+        self.assertIn("중단", fr.transient_stop(3, "음식점", allow=False))
+
+    def test_allow_continues(self):
+        with mock.patch("builtins.print"):
+            self.assertIsNone(fr.transient_stop(3, "음식점", allow=True))
+
+
 if __name__ == "__main__":
     unittest.main()

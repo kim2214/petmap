@@ -76,8 +76,24 @@ class GeocodeMissingTest(unittest.TestCase):
             for q in queries:
                 asked.append(q)
                 cache[q] = answers.get(q)
-        located, missing = f.locate_missing(rows, cache, fill)
+        located, missing, self.undecided = f.locate_missing(rows, cache, fill)
         return located, missing, asked
+
+    def test_unanswered_address_is_undecided_not_missing(self):
+        """일시 오류로 답을 못 받은 주소(캐시에 없음)는 '좌표 없음'과 구분한다."""
+        src = self.src()
+        _, missing, undecided = f.locate_missing([src], {}, lambda qs: None)
+        self.assertEqual((missing, undecided), (1, 1))
+
+    def test_address_answered_with_no_result_is_decided(self):
+        located, _, _ = self.locate([self.src()], {})
+        self.assertEqual((located, self.undecided), ({}, 0))
+
+    def test_row_located_by_lot_address_is_decided_even_if_road_query_failed(self):
+        src = self.src()
+        cache = {"서울특별시 종로구 통인동 1": self.HIT}
+        located, _, undecided = f.locate_missing([src], cache, lambda qs: None)
+        self.assertEqual((len(located), undecided), (1, 0))
 
     def test_queries_drop_floor_and_building_detail(self):
         self.assertEqual(f.geocode_queries(self.src()),

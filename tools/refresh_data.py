@@ -221,7 +221,9 @@ def main():
                                  + ("\n  맞다면 --force 로 다시 실행" if forceable else ""))
             os.replace(src + ".tmp", src)
         # --offline 은 좌표 캐시만 쓴다(없는 주소를 새로 묻지 않는다)
-        run("tools/fetch_hospitals.py", f"--dataset={dataset}", f"--csv={src}", *(["--cache-only"] if offline else []))
+        # 지오코딩 일시 오류로 좌표를 못 정한 곳이 있으면 변환 단계가 멈춘다(--force 면 빼고 진행)
+        run("tools/fetch_hospitals.py", f"--dataset={dataset}", f"--csv={src}",
+            *(["--cache-only"] if offline else []), *([geo.ALLOW_TRANSIENT] if force else []))
     # 인허가 원본에는 운영시간이 없다 — 약국 정보 서비스로 운영시간·전화번호를 채운다
     pharmacy_info = os.path.join(DATA, ph.INFO_NAME)
     if not offline and ph.has_service_key():
@@ -243,7 +245,7 @@ def main():
             raise SystemExit(f"오류: {restaurants} 없음 — 지오코딩 키를 넣고 --skip-restaurants 없이 실행할 것")
         print(f"음식점: 기존 {restaurants} 사용")
     else:
-        run("tools/fetch_restaurants.py")
+        run("tools/fetch_restaurants.py", *([geo.ALLOW_TRANSIENT] if force else []))
 
     run("tools/build_db.py", f"--data-date={data_date}", f"--closed={os.path.join(DATA, 'closed.csv')}",
         f"--previous={ASSET}", pet, act, restaurants,

@@ -6,9 +6,11 @@
 약 2,700곳)이다. 원본에는 업소명·업종·주소만 있고 좌표가 없어 지오코딩이 필요하다.
 
 사용법:
-    python3 tools/fetch_restaurants.py [--out=<CSV 경로>] [--cache=<JSON 경로>] [--xlsx=<로컬 xlsx>]
+    python3 tools/fetch_restaurants.py [--out=<CSV 경로>] [--cache=<JSON 경로>] [--xlsx=<로컬 xlsx>] [--allow-transient]
     # 기본 출력: tools/data/restaurants.csv (build_db.py 의 두 번째 이후 인자로 넘긴다)
     # 기본 캐시: tools/data/geocode_cache.json (주소 → 좌표. 재실행 시 이미 푼 주소는 다시 묻지 않는다)
+    # 지오코딩 일시 오류(429/5xx/네트워크)로 좌표를 못 정한 업소가 남으면 CSV 를 쓰지 않고 멈춘다
+    # (--allow-transient: 그 업소를 빼고 쓴다)
 
 지오코딩 키 (하나 이상 필요, local.properties 또는 환경변수):
     naver.map.clientId + naver.map.clientSecret   → 네이버 클라우드 Maps Geocoding
@@ -200,31 +202,58 @@ def load_cache(path):
     return json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
 
 
-def fill_cache(queries, cache, cache_path, geocoder=None):
-    """queries 중 캐시에 없는 주소만 지오코딩해 cache 를 채우고 저장한다. 일시 오류 건수를 돌려준다.
+RETRY_PAUSE_SECONDS = 20.0   # 일시 오류가 남았을 때 한 번 더 묻기 전에 쉬는 시간
+ALLOW_TRANSIENT = "--allow-transient"
+
+
+def fill_cache(queries, cache, cache_path, geocoder=None, pause=RETRY_PAUSE_SECONDS):
+    """queries 중 캐시에 없는 주소만 지오코딩해 cache 를 채우고 저장한다. 끝내 일시 오류로 남은 주소 목록을 돌려준다.
 
     결과 없음은 None 으로 캐시해 다시 묻지 않고, 일시 오류(TRANSIENT)는 캐시하지 않아 다음 실행에서 재시도한다.
+    일시 오류가 남으면 잠시 쉬고 그 주소만 한 번 더 묻는다. 그래도 남은 주소는 "좌표 없음"이 아니라 "아직 모름"이다
+    — 호출 측은 이 장소들을 조용히 빼지 말고 멈춰야 한다(transient_stop).
     fetch_hospitals.py(좌표 없는 인허가 건)도 같은 캐시 파일을 함께 쓴다.
     """
     pending = list(dict.fromkeys(q for q in queries if q and q not in cache))
     if not pending:
-        return 0
+        return []
     geocoder = geocoder or Geocoder(read_props())
     print(f"  지오코딩 {len(pending)}건 ({'+'.join(n for n, _ in geocoder.providers)}) …")
-    transient = 0
-    for i, q in enumerate(pending, 1):
-        hit = geocoder.geocode(q)
-        if hit is TRANSIENT:
-            transient += 1
-        else:
-            cache[q] = list(hit) if hit else None
-        if i % 100 == 0 or i == len(pending):
-            save_cache(cache, cache_path)
-            print(f"    {i}/{len(pending)}")
-        time.sleep(0.05)
-    if transient:
-        print(f"  ! 일시 오류 {transient}건은 캐시하지 않음 — 다시 실행하면 그 주소만 재시도한다")
-    return transient
+    for round_no in range(2):
+        failed = []
+        for i, q in enumerate(pending, 1):
+            hit = geocoder.geocode(q)
+            if hit is TRANSIENT:
+                failed.append(q)
+            else:
+                cache[q] = list(hit) if hit else None
+            if i % 100 == 0 or i == len(pending):
+                save_cache(cache, cache_path)
+                print(f"    {i}/{len(pending)}")
+            time.sleep(0.05 if pause else 0)
+        if not failed or round_no == 1:
+            break
+        print(f"  ! 일시 오류 {len(failed)}건 — {pause:.0f}초 뒤 그 주소만 다시 묻는다")
+        time.sleep(pause)
+        pending = failed
+    if failed:
+        print(f"  ! 일시 오류 {len(failed)}건은 캐시하지 않음 — 다시 실행하면 그 주소만 재시도한다")
+    return failed
+
+
+def transient_stop(undecided, what, allow):
+    """일시 오류로 좌표를 못 정한 장소가 있으면 멈출 메시지를, 계속해도 되면 None 을 돌려준다.
+
+    그대로 CSV 를 쓰면 이 장소들이 빠진 채 빌드돼, 이미 앱에 있던 곳이 경고 없이 사라진다
+    (전체 2% 가드에는 걸리지 않는 규모). allow(--allow-transient)면 알리기만 하고 계속한다.
+    """
+    if not undecided:
+        return None
+    if allow:
+        print(f"  ! {what} {undecided}곳은 지오코딩 일시 오류로 빠진다 ({ALLOW_TRANSIENT})")
+        return None
+    return (f"중단: {what} {undecided}곳의 좌표를 지오코딩 일시 오류로 정하지 못했다 — 출력 파일은 그대로 둔다.\n"
+            f"  다시 실행하면 그 주소만 재시도한다(푼 주소는 캐시에 있다). 빼고 진행하려면 {ALLOW_TRANSIENT}")
 
 
 def has_geocoding_key(props=None):
@@ -253,6 +282,10 @@ def main():
 
     cache = load_cache(cache_path)
     fill_cache([clean_address(r["addr"]) for r in rows], cache, cache_path)
+    undecided = sum(1 for r in rows if clean_address(r["addr"]) and clean_address(r["addr"]) not in cache)
+    stop = transient_stop(undecided, "음식점", ALLOW_TRANSIENT in args)
+    if stop:
+        raise SystemExit(stop)
     today = time.strftime("%Y-%m-%d")
 
     written = missed = 0

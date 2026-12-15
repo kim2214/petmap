@@ -8,7 +8,7 @@ build_db.py 가 기본 데이터셋 쪽을 유지하므로 **마지막 인자**�
 
 사용법:
     python3 tools/fetch_hospitals.py [--dataset=animal_pharmacies] [--out=<CSV 경로>] [--csv=<로컬 원본 CSV>]
-                                     [--cache=<좌표 캐시 JSON>] [--no-geocode] [--cache-only]
+                                     [--cache=<좌표 캐시 JSON>] [--no-geocode] [--cache-only] [--allow-transient]
     # 기본 출력: tools/data/hospitals.csv (동물약국은 tools/data/pharmacies.csv)
     # 동물약국: 인허가 "동물용의약품 판매업"(영업/정상 약 13,700곳 — 대부분 일반 약국이 함께 등록) 중 기본 데이터셋에
     #   없는 곳을 채운다. 동물병원과 같은 방식으로 마지막 쪽 인자로 넘긴다.
@@ -23,6 +23,7 @@ pyproj 없이 역 TM → Bessel 지심좌표 → 7변수 Helmert(EPSG:5174 의 t
 (fetch_restaurants.py 와 같은 키·같은 캐시 tools/data/geocode_cache.json)가 있을 때만. 키가 없거나
 --no-geocode 면 예전처럼 제외한다. 결과가 원본 주소와 다른 시/군/구면 버린다(plausible).
 --cache-only 는 캐시에 있는 좌표만 쓰고 새로 묻지 않는다(네트워크·키 불필요 — refresh_data.py --offline).
+지오코딩 일시 오류로 좌표를 못 정한 곳이 남으면 CSV 를 쓰지 않고 멈춘다(--allow-transient: 빼고 쓴다).
 
 동물병원은 반려동물 동반이 전제이므로 "반려동물 동반 가능정보"=Y 로 넣고,
 크기·실내외·제한사항은 정보 없음(NULL)으로 둔다.
@@ -179,10 +180,12 @@ def plausible(hit, r):
 
 
 def locate_missing(source_rows, cache, fill):
-    """영업 중인데 좌표가 없는 행을 주소로 지오코딩한다 → {관리번호: (위도, 경도)}.
+    """영업 중인데 좌표가 없는 행을 주소로 지오코딩한다 → ({관리번호: (위도, 경도)}, 대상 수, 미정 수).
 
     fill(queries) 는 cache(주소 → [lat, lng, road, jibun] | None)를 채우는 함수다(fetch_restaurants.fill_cache).
     도로명주소로 먼저 묻고, 못 찾은 행만 지번주소로 다시 묻는다.
+    미정 = 좌표를 못 얻었는데 물어볼 주소 중 캐시에 답이 없는 것이 남은 행. 지오코딩 일시 오류(또는 --cache-only 에서
+    아직 묻지 않은 주소)라 "좌표 없음"으로 확정된 것이 아니다.
     """
     need = [r for r in source_rows
             if (r.get("영업상태명") or "").strip() == "영업/정상" and source_coords(r) is None]
@@ -197,12 +200,14 @@ def locate_missing(source_rows, cache, fill):
 
     fill([qs[0] for qs in candidates.values() if qs])
     fill([candidates[id(r)][1] for r in need if len(candidates[id(r)]) > 1 and not hit_for(r, 1)])
-    located = {}
+    located, undecided = {}, 0
     for r in need:
         hit = hit_for(r, 2)
         if hit:
             located[r.get("관리번호")] = (hit[0], hit[1])
-    return located, len(need)
+        elif any(q not in cache for q in candidates[id(r)]):
+            undecided += 1
+    return located, len(need), undecided
 
 
 # 인허가 원본 전화번호는 "0222377582"처럼 숫자만 붙어 있고, 일부는 지역번호 없이 국번부터 적혀 있다("22568275").
@@ -343,10 +348,14 @@ def main():
         import fetch_restaurants as geo
         cache_path = args.get("--cache", os.path.join(os.path.dirname(out_path) or ".", "geocode_cache.json"))
         if "--cache-only" in sys.argv:
-            located, missing = locate_missing(source, geo.load_cache(cache_path), lambda qs: 0)
+            located, missing, _ = locate_missing(source, geo.load_cache(cache_path), lambda qs: 0)
         elif geo.has_geocoding_key():
             cache = geo.load_cache(cache_path)
-            located, missing = locate_missing(source, cache, lambda qs: geo.fill_cache(qs, cache, cache_path))
+            located, missing, undecided = locate_missing(
+                source, cache, lambda qs: geo.fill_cache(qs, cache, cache_path))
+            stop = geo.transient_stop(undecided, kind, geo.ALLOW_TRANSIENT in sys.argv)
+            if stop:
+                raise SystemExit(stop)
         else:
             print("  (지오코딩 키 없음 — 좌표 없는 곳은 제외한다. 키: fetch_restaurants.py 참고)")
     rows, skipped_status, skipped_coord = to_rows(source, kind, located)
