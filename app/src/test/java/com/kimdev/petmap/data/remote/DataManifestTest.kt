@@ -16,7 +16,9 @@ class DataManifestTest {
         sha256: String = sha,
         size: Long = 5_321_112,
         placeCount: Int = 24_700,
-    ) = """{"dataDate":"$dataDate","file":"$file","sha256":"$sha256","size":$size,"placeCount":$placeCount}"""
+        revision: String? = null,
+    ) = """{"dataDate":"$dataDate","file":"$file","sha256":"$sha256","size":$size,"placeCount":$placeCount""" +
+        (revision?.let { ""","revision":$it""" } ?: "") + "}"
 
     @Test
     fun parse_validManifest() {
@@ -26,6 +28,21 @@ class DataManifestTest {
         assertEquals(sha, m.sha256)
         assertEquals(5_321_112L, m.size)
         assertEquals(24_700, m.placeCount)
+        // revision 필드가 없는 매니페스트(리비전 도입 전 게시본)는 0
+        assertEquals(0, m.revision)
+    }
+
+    @Test
+    fun parse_readsRevision() {
+        assertEquals(3, DataManifest.parse(json(revision = "3")).revision)
+    }
+
+    @Test
+    fun parse_rejectsBadRevision() {
+        listOf("-1", "\"둘\"", "null").forEach { revision ->
+            val result = runCatching { DataManifest.parse(json(revision = revision)) }
+            assertTrue("허용되면 안 됨: $revision", result.exceptionOrNull() is IllegalArgumentException)
+        }
     }
 
     @Test
@@ -76,5 +93,27 @@ class DataManifestTest {
         assertFalse(m.isNewerThan(LocalDate.of(2026, 11, 1)))
         // 기준일을 모르면(meta 없음) 받는다
         assertTrue(m.isNewerThan(null))
+    }
+
+    @Test
+    fun isNewerThan_sameDate_comparesRevision() {
+        val day = LocalDate.of(2026, 10, 14)
+        val second = DataManifest.parse(json(revision = "2"))
+        assertTrue(second.isNewerThan(day, localRevision = 1))
+        assertFalse(second.isNewerThan(day, localRevision = 2))
+        assertFalse(second.isNewerThan(day, localRevision = 3))
+        // 내 데이터에 판 번호가 없으면(0) 같은 날짜의 판 번호 있는 게시본을 받는다
+        assertTrue(second.isNewerThan(day))
+        // 판 번호 없는 게시본은 같은 날짜면 지금처럼 받지 않는다
+        assertFalse(DataManifest.parse(json()).isNewerThan(day))
+    }
+
+    @Test
+    fun isNewerThan_dateWinsOverRevision() {
+        val first = DataManifest.parse(json(dataDate = "2026-10-14", revision = "1"))
+        val ninth = DataManifest.parse(json(dataDate = "2026-10-14", revision = "9"))
+        // 날짜가 더 늦으면 판 번호가 작아도 받고, 더 이르면 판 번호가 커도 받지 않는다
+        assertTrue(first.isNewerThan(LocalDate.of(2026, 10, 13), localRevision = 5))
+        assertFalse(ninth.isNewerThan(LocalDate.of(2026, 10, 15), localRevision = 1))
     }
 }

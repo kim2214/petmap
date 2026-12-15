@@ -15,5 +15,11 @@ data class MetaEntity(
     companion object {
         /** 수록 데이터 기준일 (ISO-8601 날짜, 예: 2026-08-19) */
         const val KEY_DATA_DATE = "data_date"
+
+        /**
+         * 같은 기준일 안에서 몇 번째 판인지 (1부터, 정수). 같은 날 고쳐서 다시 게시할 때 날짜를 미래로 밀지 않고
+         * 이 값만 올린다. 이 키가 없는 옛 데이터는 0 으로 본다.
+         */
+        const val KEY_DATA_REVISION = "data_revision"
     }
 }

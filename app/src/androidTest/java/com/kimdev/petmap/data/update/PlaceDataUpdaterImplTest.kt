@@ -36,6 +36,7 @@ import java.util.zip.GZIPOutputStream
  *  - 새 데이터면 places·FTS·meta 가 통째로 바뀌고 즐겨찾기는 남는다.
  *  - 매니페스트 없음/같은 기준일 → 받지 않음.
  *  - 더 이른 기준일 → 받지 않음(되돌아가지 않는다).
+ *  - 같은 기준일의 다음 판(판 번호 data_revision 이 더 큼) → 받는다. 같은 판 → 받지 않음. 매니페스트와 DB 의 판 번호가 다르면 실패.
  *  - SHA-256·identity_hash 불일치, 장소 수 급감 → 실패하고 기존 데이터 유지.
  *  - 매니페스트와 내용이 다름(파일 크기·기준일·장소 수), FTS 색인 행 수 어긋남, 깨진 DB 파일 → 실패하고 기존 데이터 유지.
  *  - 다운로드 중 취소 → 곧바로 멈추고 기존 데이터 유지, 다음 갱신은 정상.
@@ -143,6 +144,36 @@ class PlaceDataUpdaterImplTest {
         publish(assetDate.minusDays(1)) {}
         assertEquals(DataUpdateResult.UpToDate, updater.update())
         assertEquals(assetDate.toString(), db.metaDao().get(MetaEntity.KEY_DATA_DATE))
+    }
+
+    @Test
+    fun sameDateHigherRevision_isDownloaded_thenUpToDate() = runBlocking {
+        // 에셋에는 판 번호가 없다(0) → 같은 날짜의 1판을 받는다
+        publish(assetDate, revision = 1) { src -> rename(src, RENAMED) }
+        assertEquals(DataUpdateResult.Updated(assetDate, assetCount.toInt()), updater.update())
+        assertEquals("1", db.metaDao().get(MetaEntity.KEY_DATA_REVISION))
+        assertEquals(listOf(RENAMED), search(RENAMED))
+        // 같은 판은 다시 받지 않는다
+        assertEquals(DataUpdateResult.UpToDate, updater.update())
+
+        // 같은 날 한 번 더 고친 2판
+        publish(assetDate, revision = 2) { src -> rename(src, RENAMED_AGAIN) }
+        assertEquals(DataUpdateResult.Updated(assetDate, assetCount.toInt()), updater.update())
+        assertEquals("2", db.metaDao().get(MetaEntity.KEY_DATA_REVISION))
+        assertEquals(assetDate.toString(), db.metaDao().get(MetaEntity.KEY_DATA_DATE))
+        assertEquals(listOf(RENAMED_AGAIN), search(RENAMED_AGAIN))
+
+        // 1판으로 되돌아가지 않는다
+        publish(assetDate, revision = 1) {}
+        assertEquals(DataUpdateResult.UpToDate, updater.update())
+        assertEquals(listOf(RENAMED_AGAIN), search(RENAMED_AGAIN))
+    }
+
+    @Test
+    fun revisionMismatch_failsAndKeepsData() = runBlocking {
+        // 매니페스트는 2판이라는데 DB 안은 1판 → 받으면 매일 다시 받게 되므로 거부
+        publish(assetDate, revision = 1, manifest = { it.copy(revision = 2) }) {}
+        assertFailedAndUnchanged()
     }
 
     @Test
@@ -328,6 +359,7 @@ class PlaceDataUpdaterImplTest {
         date: LocalDate,
         sha256: String? = null,
         corrupt: Boolean = false,
+        revision: Int? = null,
         manifest: (ManifestFields) -> ManifestFields = { it },
         edit: (SQLiteDatabase) -> Unit,
     ) {
@@ -336,6 +368,12 @@ class PlaceDataUpdaterImplTest {
         context.assets.open("petmap.db").use { input -> dbFile.outputStream().use { input.copyTo(it) } }
         SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READWRITE).use { src ->
             src.execSQL("UPDATE meta SET `value` = ? WHERE `key` = ?", arrayOf(date.toString(), MetaEntity.KEY_DATA_DATE))
+            if (revision != null) {
+                src.execSQL(
+                    "INSERT OR REPLACE INTO meta (`key`, `value`) VALUES (?, ?)",
+                    arrayOf(MetaEntity.KEY_DATA_REVISION, revision.toString()),
+                )
+            }
             edit(src)
         }
         val placeCount = SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { src ->
@@ -354,18 +392,30 @@ class PlaceDataUpdaterImplTest {
         dbFile.delete()
         val sha = sha256 ?: MessageDigest.getInstance("SHA-256").digest(gz.readBytes())
             .joinToString("") { "%02x".format(it) }
-        val m = manifest(ManifestFields(date, gz.length(), placeCount))
+        val m = manifest(ManifestFields(date, gz.length(), placeCount, revision))
+        // 판 번호를 주지 않으면 필드 자체를 뺀다(리비전 도입 전 게시본과 같은 모양)
+        val revisionField = m.revision?.let { ""","revision":$it""" }.orEmpty()
         File(dir, "manifest.json").writeText(
-            """{"dataDate":"${m.date}","file":"$name","sha256":"$sha","size":${m.size},"placeCount":${m.placeCount}}""",
+            """{"dataDate":"${m.date}","file":"$name","sha256":"$sha","size":${m.size},"placeCount":${m.placeCount}$revisionField}""",
+        )
+    }
+
+    /** 첫 장소 이름을 바꾼다(+FTS 색인 동기화) — 어느 판을 받았는지 가리는 표식 */
+    private fun rename(src: SQLiteDatabase, name: String) {
+        src.execSQL("UPDATE places SET name = ? WHERE rowid = (SELECT MIN(rowid) FROM places)", arrayOf(name))
+        src.execSQL(
+            "UPDATE places_fts SET name = ? WHERE docid = (SELECT MIN(rowid) FROM places)",
+            arrayOf(PlaceFts.index(name)),
         )
     }
 
     /** 매니페스트에 적을 값 — 테스트가 실제 파일과 어긋나게 바꿔 검증 분기를 탄다 */
-    private data class ManifestFields(val date: LocalDate, val size: Long, val placeCount: Int)
+    private data class ManifestFields(val date: LocalDate, val size: Long, val placeCount: Int, val revision: Int?)
 
     private companion object {
         const val TEST_DB = "updater-test.db"
         const val RENAMED = "원격갱신테스트장소"
+        const val RENAMED_AGAIN = "원격갱신둘째판장소"
         val NEW_DATE: LocalDate = LocalDate.of(2099, 1, 1)
     }
 }

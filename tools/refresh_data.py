@@ -6,8 +6,11 @@
     python3 tools/refresh_data.py [--data-date=YYYY-MM-DD] [--offline] [--skip-restaurants]
                                   [--dry-run] [--force] [--publish[=<kim2214.github.io 경로>]]
 
-    # --data-date        설정 화면 "데이터 갱신일". 생략 시 오늘 — 단, 이미 게시된 기준일보다 늦지 않으면
-    #                    그 다음 날로 올린다(앱은 기준일이 더 늦을 때만 받는다). 직접 준 날짜가 늦지 않으면 중단.
+    # --data-date        설정 화면 "데이터 갱신일". 생략 시 오늘(게시본·에셋이 이미 더 늦은 날짜면 그 날짜).
+    #                    그 날짜로 이미 게시했거나 빌드했으면 날짜는 두고 판 번호(meta.data_revision)를 올린다 —
+    #                    앱은 (기준일, 판 번호)가 더 클 때만 받는다. 단 판 번호를 모르는 구버전 앱(1.12 이하)은
+    #                    날짜만 보므로, 구버전에도 바로 보내려면 게시본보다 늦은 날짜를 직접 준다.
+    #                    직접 준 날짜가 게시본·에셋보다 이르면 중단.
     # --offline          내려받지 않고 tools/data/ 에 있는 원본·좌표 캐시만 쓴다(변환·빌드만 다시)
     # --skip-restaurants 식약처 음식점은 기존 tools/data/restaurants.csv 를 그대로 쓴다(지오코딩 키가 없으면 자동)
     # --dry-run          에셋을 바꾸지 않고 비교 결과만 본다(빌드 결과는 tools/data/petmap.next.db 에 남는다)
@@ -87,46 +90,66 @@ def ensure_primary(offline):
     return paths
 
 
-def meta_data_date(db_path):
+def meta_version(db_path):
+    """DB 의 (기준일, 판 번호). 판 번호 키가 없으면(리비전 도입 전 DB) 0, 기준일이 없으면 None."""
     db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
-        row = db.execute("SELECT value FROM meta WHERE key = 'data_date'").fetchone()
-        return row[0] if row else None
+        meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
     finally:
         db.close()
+    date = meta.get(pub.build_db.META_KEY_DATA_DATE)
+    if date is None:
+        return None
+    revision = meta.get(pub.build_db.META_KEY_DATA_REVISION)
+    return date, pub.revision_of(None if revision is None else (revision,))
 
 
-def published_data_date(site_repo):
-    """로컬 github.io 체크아웃의 매니페스트 기준일. 체크아웃이나 게시본이 없으면 None."""
+def published_version(site_repo):
+    """로컬 github.io 체크아웃의 매니페스트 (기준일, 판 번호). 체크아웃이나 게시본이 없으면 None."""
     manifest = pub.read_manifest(os.path.join(site_repo, pub.DATA_DIR, pub.build_db.ROOM_IDENTITY_HASH))
-    return manifest["dataDate"] if manifest else None
+    return pub.manifest_version(manifest)
 
 
-def resolve_data_date(requested, today, asset_date, published_date):
-    """이번 빌드의 기준일을 정한다. → (기준일, 알림 문구 | None)
+def describe(version):
+    if not version:
+        return "없음"
+    return f"{version[0]}({version[1]}판)" if version[1] else version[0]  # 판 번호 0 = 리비전 도입 전
 
-    앱은 매니페스트 기준일이 자기 것보다 **늦을 때만** 받으므로 게시본보다 늦어야 하고, 새 설치가 원격의 옛
-    데이터로 덮이지 않도록 지금 에셋보다 이르면 안 된다. 날짜는 ISO 라 문자열 비교가 곧 날짜 비교다.
-    기준일을 생략했으면 조건에 맞는 가장 이른 날로 올리고, 직접 준 날짜가 어긋나면 빌드 전에 멈춘다.
+
+def resolve_data_version(requested, today, asset, published):
+    """이번 빌드의 기준일과 판 번호를 정한다. → (기준일, 판 번호, 알림 문구 | None)
+
+    asset·published 는 (기준일, 판 번호) 또는 None. 앱은 매니페스트의 (기준일, 판 번호)가 자기 것보다 **클 때만**
+    받으므로 게시본보다 커야 하고, 새 설치가 원격의 옛 데이터로 덮이지 않도록 지금 에셋보다도 커야 한다.
+    날짜는 ISO 라 문자열 비교가 곧 날짜 비교다.
+
+    기준일은 오늘(직접 줬으면 그 날짜)이되 뒤로는 가지 않는다 — 게시본·에셋이 이미 더 늦은 날짜면 그 날짜에 머문다.
+    그 날짜를 이미 썼으면 날짜를 미래로 밀지 않고 판 번호만 올린다. 판 번호를 모르는 구버전 앱(1.12 이하)은
+    날짜만 보므로 그 판을 건너뛰고 기준일이 더 늦은 다음 게시 때 받는다 → 그때는 알림 문구로 알린다.
     """
-    after_published = None
-    if published_date:
-        after_published = (datetime.date.fromisoformat(published_date) + datetime.timedelta(days=1)).isoformat()
-    earliest = max(d for d in (after_published, asset_date, "") if d is not None)
+    latest = max((v for v in (asset, published) if v), default=None)
     if requested:
         try:
             datetime.date.fromisoformat(requested)
         except ValueError:
             raise SystemExit(f"오류: --data-date={requested} — YYYY-MM-DD 형식이어야 한다")
-        if requested < earliest:
+        if latest and requested < latest[0]:
             raise SystemExit(
-                f"오류: --data-date={requested} — 지금 에셋 {asset_date}, 게시본 {published_date or '없음'}. "
-                f"{earliest} 이후여야 설치된 앱이 받는다 (--data-date 를 생략하면 알아서 맞춘다)")
-        return requested, None
-    if today >= earliest:
-        return today, None
-    return earliest, (f"기준일을 오늘({today}) 대신 {earliest} 로 한다 — 지금 에셋 {asset_date}, "
-                      f"게시본 {published_date or '없음'} 보다 늦어야 설치된 앱이 받는다")
+                f"오류: --data-date={requested} — 지금 에셋 {describe(asset)}, 게시본 {describe(published)}. "
+                f"{latest[0]} 이후여야 설치된 앱이 받는다 (--data-date 를 생략하면 알아서 맞춘다)")
+    date = requested or max(today, latest[0] if latest else "")
+    if not latest or date > latest[0]:
+        return date, 1, None
+    revision = latest[1] + 1
+    notes = []
+    if date > today:
+        notes.append(f"기준일을 오늘({today}) 대신 {date} 로 한다 — 지금 에셋 {describe(asset)}, "
+                     f"게시본 {describe(published)} 보다 뒤로 갈 수 없다")
+    if published and date == published[0]:
+        next_day = (datetime.date.fromisoformat(date) + datetime.timedelta(days=1)).isoformat()
+        notes.append(f"기준일 {date} 은 이미 게시했다 → 날짜는 두고 {revision}판으로 만든다. 판 번호를 모르는 구버전 앱"
+                     f"(1.12 이하)은 기준일이 더 늦은 다음 게시 때 받는다 (구버전에도 바로 보내려면 --data-date={next_day})")
+    return date, revision, "\n  ".join(notes) or None
 
 
 def source_problem(new_path, old_path):
@@ -200,10 +223,12 @@ def main():
     offline = "--offline" in opts
     force = "--force" in opts
     pages_repo = opts.get("--publish") or DEFAULT_PAGES_REPO
-    asset_date, published_date = meta_data_date(ASSET), published_data_date(pages_repo)
-    if published_date is None:
+    asset_version, published = meta_version(ASSET), published_version(pages_repo)
+    if published is None:
         print(f"(게시본 기준일을 알 수 없음 — {pages_repo} 에 매니페스트 없음. 지금 에셋 기준일만 본다)")
-    data_date, note = resolve_data_date(opts.get("--data-date"), time.strftime("%Y-%m-%d"), asset_date, published_date)
+    data_date, data_revision, note = resolve_data_version(
+        opts.get("--data-date"), time.strftime("%Y-%m-%d"), asset_version, published)
+    label = data_date + (f" {data_revision}판" if data_revision > 1 else "")
     if note:
         print("! " + note)
     os.makedirs(DATA, exist_ok=True)
@@ -247,7 +272,7 @@ def main():
     else:
         run("tools/fetch_restaurants.py", *([geo.ALLOW_TRANSIENT] if force else []))
 
-    run("tools/build_db.py", f"--data-date={data_date}", f"--closed={os.path.join(DATA, 'closed.csv')}",
+    run("tools/build_db.py", f"--data-date={data_date}", f"--data-revision={data_revision}", f"--closed={os.path.join(DATA, 'closed.csv')}",
         f"--previous={ASSET}", pet, act, restaurants,
         os.path.join(DATA, "hospitals.csv"), os.path.join(DATA, "pharmacies.csv"), NEXT)
 
@@ -278,19 +303,19 @@ def main():
         shutil.copy2(backup, ASSET)
         raise SystemExit("중단: 검증 실패 — 에셋을 이전 상태로 되돌렸다")
     os.remove(backup)
-    print(f"\n✓ {ASSET} 갱신 (기준일 {data_date})")
+    print(f"\n✓ {ASSET} 갱신 (기준일 {label})")
 
-    commit = f'git add {ASSET} && git commit -m "장소 데이터 {data_date}"'
+    commit = f'git add {ASSET} && git commit -m "장소 데이터 {label}"'
     if "--publish" in opts:
         repo = pages_repo
         try:
             run("tools/publish_db.py", repo)
         except subprocess.CalledProcessError:
-            raise SystemExit(f"중단: 게시 파일을 만들지 못했다 — 에셋은 이미 갱신됐다(기준일 {data_date}).\n"
+            raise SystemExit(f"중단: 게시 파일을 만들지 못했다 — 에셋은 이미 갱신됐다(기준일 {label}).\n"
                              f"  위 오류를 해결한 뒤 python3 tools/publish_db.py {repo} 만 다시 실행하면 된다")
         print("\n남은 일 (직접 실행):")
         print(f"  {commit} && git push")
-        print(f'  cd {repo} && git add petmap/data && git commit -m "펫맵 장소 데이터 {data_date}" && git push')
+        print(f'  cd {repo} && git add petmap/data && git commit -m "펫맵 장소 데이터 {label}" && git push')
     else:
         print("\n남은 일: 기기에서 확인한 뒤")
         print(f"  {commit}")

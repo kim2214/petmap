@@ -13,7 +13,7 @@ import build_db as b  # noqa: E402
 import refresh_data as r  # noqa: E402
 
 
-def make_db(path, places, data_date="2026-12-01"):
+def make_db(path, places, data_date="2026-12-01", data_revision=None):
     """places: [(id, category, phone, operatingTime)]"""
     db = sqlite3.connect(path)
     for ddl in b.DDL:
@@ -26,6 +26,8 @@ def make_db(path, places, data_date="2026-12-01"):
              phone, hours, None, None, None, None, None, None, None, None, None, None, None, f"장소{pid}"),
         )
     db.execute("INSERT INTO meta (`key`, `value`) VALUES (?, ?)", (b.META_KEY_DATA_DATE, data_date))
+    if data_revision is not None:
+        db.execute("INSERT INTO meta (`key`, `value`) VALUES (?, ?)", (b.META_KEY_DATA_REVISION, str(data_revision)))
     db.commit()
     db.close()
 
@@ -36,61 +38,112 @@ def pharmacies(n, filled, prefix="p"):
              "매일 09:00~18:00" if i < filled else None) for i in range(n)]
 
 
-class ResolveDataDateTest(unittest.TestCase):
-    def test_today_when_later_than_everything(self):
-        self.assertEqual(("2026-12-20", None), r.resolve_data_date(None, "2026-12-20", "2026-12-15", "2026-12-15"))
+class ResolveDataVersionTest(unittest.TestCase):
+    def test_today_first_revision_when_later_than_everything(self):
+        self.assertEqual(("2026-12-20", 1, None),
+                         r.resolve_data_version(None, "2026-12-20", ("2026-12-15", 0), ("2026-12-15", 0)))
 
-    def test_default_moves_past_published_date(self):
-        # 게시본이 오늘보다 앞서 있으면(같은 날 여러 번 고쳐 날짜를 밀어 둔 상태) 그 다음 날
-        date, note = r.resolve_data_date(None, "2026-12-14", "2026-12-15", "2026-12-15")
-        self.assertEqual("2026-12-16", date)
-        self.assertIn("2026-12-16", note)
+    def test_same_day_republish_keeps_date_and_bumps_revision(self):
+        # 오늘 이미 게시했다 → 날짜를 내일로 밀지 않고 2판
+        date, revision, note = r.resolve_data_version(None, "2026-12-14", ("2026-12-14", 1), ("2026-12-14", 1))
+        self.assertEqual(("2026-12-14", 2), (date, revision))
+        # 구버전 앱은 이 판을 건너뛴다는 것과, 바로 보내는 방법을 알린다
+        self.assertIn("구버전", note)
+        self.assertIn("--data-date=2026-12-15", note)
 
-    def test_default_same_day_as_published_moves_one_day(self):
-        self.assertEqual("2026-12-15", r.resolve_data_date(None, "2026-12-14", "2026-12-10", "2026-12-14")[0])
+    def test_third_revision_same_day(self):
+        self.assertEqual(("2026-12-14", 3),
+                         r.resolve_data_version(None, "2026-12-14", ("2026-12-14", 2), ("2026-12-14", 2))[:2])
 
-    def test_default_month_rollover(self):
-        self.assertEqual("2027-01-01", r.resolve_data_date(None, "2026-12-31", "2026-12-31", "2026-12-31")[0])
+    def test_published_before_revisions_existed_counts_as_zero(self):
+        # 리비전 도입 전 게시본(판 번호 없음 = 0)과 같은 날짜 → 1판
+        self.assertEqual(("2026-12-14", 1),
+                         r.resolve_data_version(None, "2026-12-14", ("2026-12-14", 0), ("2026-12-14", 0))[:2])
 
-    def test_unpublished_asset_date_can_be_reused(self):
-        # 아직 게시하지 않은 에셋을 같은 날 다시 빌드하는 건 괜찮다
-        self.assertEqual(("2026-12-14", None), r.resolve_data_date(None, "2026-12-14", "2026-12-14", "2026-12-10"))
+    def test_published_date_ahead_of_today_is_not_pushed_further(self):
+        # 예전에 날짜를 밀어 둬 게시본이 오늘보다 앞서 있다 → 뒤로는 못 가지만 더 밀지도 않는다
+        date, revision, note = r.resolve_data_version(None, "2026-12-15", ("2026-12-16", 0), ("2026-12-16", 0))
+        self.assertEqual(("2026-12-16", 1), (date, revision))
+        self.assertIn("오늘(2026-12-15) 대신 2026-12-16", note)
+        self.assertIn("--data-date=2026-12-17", note)
+
+    def test_next_day_starts_again_from_first_revision(self):
+        self.assertEqual(("2026-12-15", 1, None),
+                         r.resolve_data_version(None, "2026-12-15", ("2026-12-14", 4), ("2026-12-14", 4)))
+
+    def test_unpublished_asset_rebuilt_same_day_bumps_quietly(self):
+        # 아직 게시하지 않은 에셋을 같은 날 다시 빌드 — 판 번호만 오르고 구버전 안내는 없다
+        self.assertEqual(("2026-12-14", 2, None),
+                         r.resolve_data_version(None, "2026-12-14", ("2026-12-14", 1), ("2026-12-10", 1)))
+
+    def test_asset_ahead_of_published_uses_asset_revision(self):
+        # 에셋이 게시본과 같은 날짜의 더 높은 판(게시 전에 한 번 더 빌드) → 그 다음 판
+        self.assertEqual(("2026-12-14", 4),
+                         r.resolve_data_version(None, "2026-12-14", ("2026-12-14", 3), ("2026-12-14", 1))[:2])
 
     def test_default_never_earlier_than_asset(self):
-        self.assertEqual("2026-12-15", r.resolve_data_date(None, "2026-12-14", "2026-12-15", None)[0])
+        date, revision, note = r.resolve_data_version(None, "2026-12-14", ("2026-12-15", 1), None)
+        self.assertEqual(("2026-12-15", 2), (date, revision))
+        self.assertNotIn("구버전", note)
 
     def test_no_published_manifest(self):
-        self.assertEqual(("2026-12-14", None), r.resolve_data_date(None, "2026-12-14", "2026-12-01", None))
+        self.assertEqual(("2026-12-14", 1, None), r.resolve_data_version(None, "2026-12-14", ("2026-12-01", 0), None))
 
-    def test_explicit_date_not_after_published_stops_before_building(self):
+    def test_nothing_known(self):
+        self.assertEqual(("2026-12-14", 1, None), r.resolve_data_version(None, "2026-12-14", None, None))
+
+    def test_explicit_date_after_published_reaches_old_apps(self):
+        # 구버전에도 바로 보내려고 날짜를 직접 올린 경우 → 그 날짜의 1판, 안내 없음
+        self.assertEqual(("2026-12-15", 1, None),
+                         r.resolve_data_version("2026-12-15", "2026-12-14", ("2026-12-14", 2), ("2026-12-14", 2)))
+
+    def test_explicit_date_equal_to_published_is_a_new_revision(self):
+        date, revision, note = r.resolve_data_version("2026-12-15", "2026-12-14", ("2026-12-15", 1), ("2026-12-15", 1))
+        self.assertEqual(("2026-12-15", 2), (date, revision))
+        self.assertIn("구버전", note)
+
+    def test_explicit_date_earlier_than_published_stops_before_building(self):
         with self.assertRaises(SystemExit) as e:
-            r.resolve_data_date("2026-12-15", "2026-12-14", "2026-12-15", "2026-12-15")
-        self.assertIn("2026-12-16", str(e.exception))
+            r.resolve_data_version("2026-12-14", "2026-12-14", ("2026-12-15", 1), ("2026-12-15", 1))
+        self.assertIn("2026-12-15", str(e.exception))
 
     def test_explicit_date_earlier_than_asset_stops(self):
         with self.assertRaises(SystemExit):
-            r.resolve_data_date("2026-12-10", "2026-12-14", "2026-12-12", None)
-
-    def test_explicit_valid_date_is_kept(self):
-        self.assertEqual(("2026-12-18", None), r.resolve_data_date("2026-12-18", "2026-12-14", "2026-12-15", "2026-12-15"))
+            r.resolve_data_version("2026-12-10", "2026-12-14", ("2026-12-12", 1), None)
 
     def test_malformed_date(self):
         with self.assertRaises(SystemExit):
-            r.resolve_data_date("12/18", "2026-12-14", None, None)
+            r.resolve_data_version("12/18", "2026-12-14", None, None)
 
 
-class PublishedDataDateTest(unittest.TestCase):
+class PublishedVersionTest(unittest.TestCase):
+    def _write(self, repo, manifest):
+        out = os.path.join(repo, "petmap", "data", b.ROOM_IDENTITY_HASH)
+        os.makedirs(out, exist_ok=True)
+        with open(os.path.join(out, "manifest.json"), "w", encoding="utf-8") as f:
+            json.dump(manifest, f)
+
     def test_reads_manifest_of_current_schema(self):
         with tempfile.TemporaryDirectory() as repo:
-            self.assertIsNone(r.published_data_date(repo))
-            out = os.path.join(repo, "petmap", "data", b.ROOM_IDENTITY_HASH)
-            os.makedirs(out)
-            with open(os.path.join(out, "manifest.json"), "w", encoding="utf-8") as f:
-                json.dump({"dataDate": "2026-12-15"}, f)
-            self.assertEqual("2026-12-15", r.published_data_date(repo))
+            self.assertIsNone(r.published_version(repo))
+            # 리비전 도입 전 게시본에는 revision 이 없다 → 0
+            self._write(repo, {"dataDate": "2026-12-15"})
+            self.assertEqual(("2026-12-15", 0), r.published_version(repo))
+            self._write(repo, {"dataDate": "2026-12-15", "revision": 2})
+            self.assertEqual(("2026-12-15", 2), r.published_version(repo))
 
     def test_missing_checkout(self):
-        self.assertIsNone(r.published_data_date("/nonexistent/kim2214.github.io"))
+        self.assertIsNone(r.published_version("/nonexistent/kim2214.github.io"))
+
+
+class MetaVersionTest(unittest.TestCase):
+    def test_reads_date_and_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = os.path.join(tmp, "old.db"), os.path.join(tmp, "new.db")
+            make_db(old, [])
+            self.assertEqual(("2026-12-01", 0), r.meta_version(old))
+            make_db(new, [], data_revision=3)
+            self.assertEqual(("2026-12-01", 3), r.meta_version(new))
 
 
 class GuardTest(unittest.TestCase):
@@ -109,7 +162,6 @@ class GuardTest(unittest.TestCase):
         make_db(self.new, pharmacies(200, 150))
         self.assertEqual((0, 0, 0), r.compare(self.old, self.new)[:3])
         self.assertEqual([], self.problems())
-        self.assertEqual("2026-12-01", r.meta_data_date(self.old))
 
     def test_emptied_hours_and_phones_are_caught_even_when_counts_match(self):
         # 약국 보강을 건너뛴 빌드: 장소 수는 같고 운영시간·전화만 통째로 빈다

@@ -6,10 +6,12 @@
 (identity_hash)/user_version 을 앱의 Room 스키마와 동일하게 맞춘다.
 
 사용법:
-    python3 tools/build_db.py [--data-date=YYYY-MM-DD] [--closed=<폐업 CSV>] [--previous=<이전 DB>|none] "<CSV 경로>" ["<CSV 경로 2>" ...] [출력경로.db]
+    python3 tools/build_db.py [--data-date=YYYY-MM-DD] [--data-revision=N] [--closed=<폐업 CSV>] [--previous=<이전 DB>|none] "<CSV 경로>" ["<CSV 경로 2>" ...] [출력경로.db]
     # 마지막 인자가 .db 로 끝나면 출력경로, 아니면 전부 입력 CSV
     # 출력경로 기본값: app/src/main/assets/petmap.db
     # --data-date: 수록 데이터 기준일(설정 화면 "데이터 갱신일"에 표시). 생략 시 오늘 날짜
+    # --data-revision: 같은 기준일 안에서 몇 번째 판인지(1부터, 생략 시 1). 같은 날 고쳐서 다시 게시할 때
+    #                  날짜 대신 이 값을 올린다 — 앱은 (기준일, 판 번호)가 더 클 때만 받는다
     # --closed: tools/fetch_closures.py 가 만든 인허가 폐업 목록. 같은 업종·같은 이름·100m 안의 장소를 뺀다
     # --previous: 장소 id 를 물려받을 이전 DB. 생략하면 덮어쓸 출력 파일(지금 앱이 쓰는 DB)을 쓴다. none 이면 끈다
 
@@ -76,6 +78,8 @@ DB_VERSION = 10  # v10: 동물병원 인허가(LOCALDATA) 보강. v9: sortKey(�
 
 # 앱이 읽는 meta 키 (MetaEntity.KEY_DATA_DATE)
 META_KEY_DATA_DATE = "data_date"
+# 같은 기준일 안에서의 판 번호 (MetaEntity.KEY_DATA_REVISION). 이 키가 없는 옛 DB 는 0 으로 본다
+META_KEY_DATA_REVISION = "data_revision"
 
 DDL = [
     "CREATE TABLE android_metadata (locale TEXT)",
@@ -680,6 +684,13 @@ def main():
             data_date = datetime.date.fromisoformat(value).isoformat()
         except ValueError:
             raise SystemExit(f"오류: 잘못된 --data-date 값 {value!r} (YYYY-MM-DD)")
+    data_revision = 1
+    for a in [a for a in args if a.startswith("--data-revision")]:
+        args.remove(a)
+        value = a.split("=", 1)[1] if "=" in a else ""
+        if not value.isdigit() or int(value) < 1:
+            raise SystemExit(f"오류: 잘못된 --data-revision 값 {value!r} (1 이상의 정수)")
+        data_revision = int(value)
     closed = {}
     for a in [a for a in args if a.startswith("--closed")]:
         args.remove(a)
@@ -893,14 +904,16 @@ def main():
     build_fts(db)
     db.executemany(
         "INSERT INTO meta (`key`, `value`) VALUES (?, ?)",
-        [(META_KEY_DATA_DATE, data_date), ("built_at", datetime.date.today().isoformat())],
+        [(META_KEY_DATA_DATE, data_date), (META_KEY_DATA_REVISION, str(data_revision)),
+         ("built_at", datetime.date.today().isoformat())],
     )
     db.execute(f"PRAGMA user_version={DB_VERSION}")
     db.commit()
     db.execute("VACUUM")
     db.close()
     closed_note = f", 인허가 폐업 제외 {len(closed_ids)}곳" if closed else ""
-    print(f"✓ {out_path} 생성: 고유 장소 {len(rows)}건{closed_note}, 기준일 {data_date}, v{DB_VERSION}")
+    print(f"✓ {out_path} 생성: 고유 장소 {len(rows)}건{closed_note}, 기준일 {data_date}"
+          f"{f' ({data_revision}판)' if data_revision > 1 else ''}, v{DB_VERSION}")
 
 
 if __name__ == "__main__":

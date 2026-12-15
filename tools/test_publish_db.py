@@ -14,7 +14,7 @@ import build_db as b  # noqa: E402
 import publish_db as p  # noqa: E402
 
 
-def make_db(path, data_date="2026-10-14", identity_hash=b.ROOM_IDENTITY_HASH, places=3):
+def make_db(path, data_date="2026-10-14", identity_hash=b.ROOM_IDENTITY_HASH, places=3, revision=None):
     db = sqlite3.connect(path)
     for ddl in b.DDL:
         db.execute(ddl)
@@ -27,6 +27,8 @@ def make_db(path, data_date="2026-10-14", identity_hash=b.ROOM_IDENTITY_HASH, pl
         )
     b.build_fts(db)
     db.execute("INSERT INTO meta (`key`, `value`) VALUES (?, ?)", (b.META_KEY_DATA_DATE, data_date))
+    if revision is not None:
+        db.execute("INSERT INTO meta (`key`, `value`) VALUES (?, ?)", (b.META_KEY_DATA_REVISION, str(revision)))
     db.commit()
     db.close()
 
@@ -60,9 +62,59 @@ class PublishTest(unittest.TestCase):
     def _gz_files(self, out_dir):
         return sorted(f for f in os.listdir(out_dir) if f.endswith(".gz"))
 
-    def _rebuild(self, data_date, places=3):
+    def _rebuild(self, data_date, places=3, revision=None):
         os.remove(self.db)
-        make_db(self.db, data_date=data_date, places=places)
+        make_db(self.db, data_date=data_date, places=places, revision=revision)
+
+    def test_same_date_next_revision_is_published_under_new_file_name(self):
+        make_db(self.db, data_date="2026-10-14", revision=1)
+        out_dir, first = p.publish(self.site, self.db)
+        self.assertEqual(1, first["revision"])
+        self._rebuild("2026-10-14", places=4, revision=2)
+        _, second = p.publish(self.site, self.db)
+        self.assertEqual(("2026-10-14", 2, 4), (second["dataDate"], second["revision"], second["placeCount"]))
+        # 캐시된 1판 매니페스트를 받은 기기를 위해 1판 gz 는 남고, 2판은 다른 이름으로 나간다
+        self.assertNotEqual(first["file"], second["file"])
+        self.assertTrue(os.path.exists(os.path.join(out_dir, first["file"])))
+        self.assertEqual(second["sha256"], p.sha256_of(os.path.join(out_dir, second["file"])))
+        # 3판까지 가면 1판 gz 는 지워진다
+        self._rebuild("2026-10-14", places=5, revision=3)
+        _, third = p.publish(self.site, self.db)
+        self.assertEqual(self._gz_files(out_dir), sorted([second["file"], third["file"]]))
+
+    def test_rejects_revision_not_above_published_unless_forced(self):
+        make_db(self.db, data_date="2026-10-14", revision=2)
+        out_dir, published = p.publish(self.site, self.db)
+        for revision in (2, 1):  # 같은 판인데 내용이 다르거나, 더 낮은 판
+            self._rebuild("2026-10-14", places=4, revision=revision)
+            with self.assertRaises(SystemExit) as e:
+                p.publish(self.site, self.db)
+            self.assertIn("--data-revision", str(e.exception))
+            self.assertEqual(p.read_manifest(out_dir), published)
+        # 더 이른 날짜는 판 번호가 커도 거부
+        self._rebuild("2026-10-13", revision=9)
+        with self.assertRaises(SystemExit):
+            p.publish(self.site, self.db)
+        # 더 늦은 날짜는 1판부터 다시
+        self._rebuild("2026-10-15", revision=1)
+        self.assertEqual(1, p.publish(self.site, self.db)[1]["revision"])
+
+    def test_first_revision_after_manifest_without_revision(self):
+        # 리비전 도입 전 게시본(매니페스트에 revision 없음, DB 에도 키 없음) 위에 같은 날짜 1판
+        make_db(self.db, data_date="2026-10-14")
+        out_dir, legacy = p.publish(self.site, self.db)
+        self.assertEqual(0, legacy["revision"])
+        path = os.path.join(out_dir, p.MANIFEST)
+        del legacy["revision"]
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(legacy, f)
+        self._rebuild("2026-10-14", places=4, revision=1)
+        self.assertEqual(1, p.publish(self.site, self.db)[1]["revision"])
+
+    def test_rejects_non_numeric_revision(self):
+        make_db(self.db, revision="둘")
+        with self.assertRaises(SystemExit):
+            p.publish(self.site, self.db)
 
     def test_same_db_republish_is_allowed_and_gives_same_sha(self):
         make_db(self.db, data_date="2026-09-10")

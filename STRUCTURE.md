@@ -79,7 +79,7 @@ Room(places + favorites) ─→ PlaceRepositoryImpl ─→ ViewModel(StateFlow) 
 ```
 
 - **데이터 갱신 경로 2가지**: CSV → `tools/build_db.py` 재생성 후 ① `tools/publish_db.py` 로 GitHub Pages 게시 →
-  앱이 하루 1회(Wi-Fi) 매니페스트 확인 → 기준일이 새로우면 내려받아 검증 후 places·FTS·meta 를 한 트랜잭션으로 교체
+  앱이 하루 1회(Wi-Fi) 매니페스트 확인 → (기준일, 판 번호)가 새로우면 내려받아 검증 후 places·FTS·meta 를 한 트랜잭션으로 교체
   (`PlaceDataUpdaterImpl`), 또는 ② 앱 업데이트(DB 버전 업). `/rebuild-db` 스킬 및 `CLAUDE.md` 참고.
 - **버전 업 = 파괴적 재생성**: 마이그레이션 없이 `PetMapDatabase.VERSION`을 올리면 Room이 기존 파일을
   지우고 에셋을 재복사한다. 즐겨찾기는 `FavoriteBackup` 미러로 보존(`DatabaseModule`, open 전)·복원(`ensureSeeded`).

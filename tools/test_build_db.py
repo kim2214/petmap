@@ -265,6 +265,22 @@ class BuildMainIdStabilityTest(unittest.TestCase):
         self.assertEqual("새로생긴카페_37.7_127.2", second["새로생긴카페"])
         self.assertEqual(3, fts)  # FTS 색인도 바뀐 id 의 행과 그대로 붙어 있다
 
+    def meta(self):
+        with sqlite3.connect(self.out) as db:
+            return dict(db.execute("SELECT key, value FROM meta"))
+
+    def test_meta_records_date_and_revision(self):
+        row = ["행복카페", "", "카페", "37.5", "127.0", "", "", "Y"]
+        self.build([row])
+        self.assertEqual(("2026-11-01", "1"), (self.meta()["data_date"], self.meta()["data_revision"]))
+        self.build([row], "--data-revision=3")
+        self.assertEqual("3", self.meta()["data_revision"])
+
+    def test_bad_revision_is_rejected(self):
+        for value in ("--data-revision=0", "--data-revision=둘", "--data-revision"):
+            with self.assertRaises(SystemExit, msg=value):
+                self.build([["행복카페", "", "카페", "37.5", "127.0", "", "", "Y"]], value)
+
     def test_previous_none_disables_carry_forward(self):
         self.build([["(주)행복카페", "", "카페", "37.5", "127.0", "", "", "Y"]])
         second, _ = self.build([["행복카페", "", "카페", "37.50001", "127.0", "", "", "Y"]], "--previous=none")

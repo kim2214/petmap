@@ -38,8 +38,8 @@ import javax.inject.Singleton
  *
  * 1. `<base>/<내 DB identity_hash>/manifest.json` 을 읽는다. 스키마(=identity_hash)별로 경로를 나누므로
  *    엔티티가 바뀐 새 앱용 데이터를 구버전 앱이 받는 일이 없다. 매니페스트가 없으면(404) 최신으로 본다.
- * 2. 기준일이 내 meta.data_date 보다 늦으면 gz 를 받아 SHA-256 을 확인하고 임시 DB 로 푼다.
- * 3. 임시 DB 를 검증한다: 무결성, identity_hash·기준일·장소 수가 매니페스트와 일치, FTS 색인 행 수,
+ * 2. 기준일이 내 meta.data_date 보다 늦으면(같은 날짜면 판 번호 data_revision 이 더 크면) gz 를 받아 SHA-256 을 확인하고 임시 DB 로 푼다.
+ * 3. 임시 DB 를 검증한다: 무결성, identity_hash·기준일·판 번호·장소 수가 매니페스트와 일치, FTS 색인 행 수,
  *    그리고 장소 수가 지금의 절반 미만으로 줄지 않았는지(잘못 만든 DB 게시 방지).
  * 4. Room 트랜잭션 하나로 places·places_fts·meta 를 통째로 교체한다 — 도중 실패하면 롤백되어
  *    기존 데이터가 남고, 읽기는 WAL 덕분에 커밋 전까지 이전 데이터를 본다.
@@ -99,12 +99,15 @@ class PlaceDataUpdaterImpl @Inject constructor(
         val localDate = live.queryString(
             "SELECT `value` FROM meta WHERE `key` = ?", MetaEntity.KEY_DATA_DATE,
         )?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        val localRevision = live.queryString(
+            "SELECT `value` FROM meta WHERE `key` = ?", MetaEntity.KEY_DATA_REVISION,
+        ).toRevision()
 
         val dirUrl = "${baseUrl.trimEnd('/')}/$identityHash/"
         val manifestJson = downloader.fetchText(dirUrl + MANIFEST, MAX_MANIFEST_BYTES)
             ?: return DataUpdateResult.UpToDate
         val manifest = DataManifest.parse(manifestJson)
-        if (!manifest.isNewerThan(localDate)) return DataUpdateResult.UpToDate
+        if (!manifest.isNewerThan(localDate, localRevision)) return DataUpdateResult.UpToDate
 
         workDir.deleteRecursively()
         if (!workDir.mkdirs()) throw IOException("작업 디렉터리 생성 실패: $workDir")
@@ -141,6 +144,9 @@ class PlaceDataUpdaterImpl @Inject constructor(
         if (hash != identityHash) throw IOException("identity_hash 불일치: $hash")
         val date = src.rawString("SELECT `value` FROM meta WHERE `key` = '${MetaEntity.KEY_DATA_DATE}'")
         if (date != manifest.dataDate.toString()) throw IOException("기준일 불일치: $date")
+        // 어긋난 채 받으면 매니페스트가 내 것보다 계속 새로워 보여 매일 다시 받게 된다
+        val revision = src.rawString("SELECT `value` FROM meta WHERE `key` = '${MetaEntity.KEY_DATA_REVISION}'")
+        if (revision.toRevision() != manifest.revision) throw IOException("판 번호 불일치: $revision")
         val count = src.rawString("SELECT COUNT(*) FROM places")?.toLongOrNull() ?: 0L
         if (count != manifest.placeCount.toLong()) throw IOException("장소 수 불일치: $count")
         if (count < currentCount * MIN_COUNT_RATIO) throw IOException("장소 수 급감: $currentCount → $count")
@@ -218,6 +224,9 @@ class PlaceDataUpdaterImpl @Inject constructor(
 
     private fun SQLiteDatabase.rawString(sql: String): String? =
         rawQuery(sql, null).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null }
+
+    /** meta.data_revision 값 → 판 번호. 키가 없거나(옛 데이터) 숫자가 아니면 0 */
+    private fun String?.toRevision(): Int = this?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
 
     /** 취소 확인 — [runInterruptible] 이 [InterruptedException] 을 취소로 바꿔 전파한다 */
     private fun checkNotInterrupted() {
