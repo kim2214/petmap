@@ -58,6 +58,8 @@ import com.kimdev.petmap.data.local.FontScale
 import com.kimdev.petmap.data.local.FontScaleStore
 import com.kimdev.petmap.data.local.ThemeMode
 import com.kimdev.petmap.data.local.ThemeStore
+import com.kimdev.petmap.domain.repository.PlaceRepository
+import com.kimdev.petmap.domain.repository.currentPlaceId
 import com.kimdev.petmap.ui.components.BannerAd
 import com.kimdev.petmap.ui.onboarding.OnboardingPrefs
 import com.kimdev.petmap.ui.onboarding.OnboardingScreen
@@ -73,6 +75,7 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var themeStore: ThemeStore
     @Inject lateinit var fontScaleStore: FontScaleStore
     @Inject lateinit var tabReselectBus: TabReselectBus
+    @Inject lateinit var placeRepository: PlaceRepository
 
     /** 실행 중 받은 장소 링크 보관함 — onCreate 에서 만들어 화면이 구성되기 전에 온 링크도 받는다 */
     private lateinit var placeLinks: PlaceLinkInbox
@@ -154,7 +157,7 @@ class MainActivity : ComponentActivity() {
                         showOnboarding = false
                     })
                 } else {
-                    PetMapApp(tabReselectBus, placeLinks)
+                    PetMapApp(tabReselectBus, placeLinks) { placeRepository.currentPlaceId(it) }
                 }
             }
         }
@@ -167,12 +170,16 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PetMapApp(tabReselectBus: TabReselectBus, placeLinks: PlaceLinkInbox) {
+private fun PetMapApp(
+    tabReselectBus: TabReselectBus,
+    placeLinks: PlaceLinkInbox,
+    currentPlaceId: suspend (String) -> String,
+) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
 
-    HandleIncomingPlaceLinks(placeLinks, navController)
+    HandleIncomingPlaceLinks(placeLinks, navController, currentPlaceId)
 
     // 상세·라이선스·"지도에서 보기"로 push 된 포커스 지도(별도 라우트) 등에서는 하단탭을 숨긴다.
     val showBottomBar = TopLevelDestination.entries.any { dest ->
@@ -288,7 +295,12 @@ internal class PlaceLinkInbox(activity: ComponentActivity) {
  * 그래프가 아직 없으면(첫 레이아웃 전) 링크를 보관했다가 준비되면 연다 — MainActivityDeepLinkTest 가 이 계약을 고정한다.
  */
 @Composable
-internal fun HandleIncomingPlaceLinks(links: PlaceLinkInbox, navController: NavController) {
+internal fun HandleIncomingPlaceLinks(
+    links: PlaceLinkInbox,
+    navController: NavController,
+    /** 링크의 id 가 지금 데이터에서 가리키는 장소의 id (옛 공유 링크 → 지금 id). 모르면 받은 id 그대로 */
+    currentPlaceId: suspend (String) -> String = { it },
+) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     // 앱 실행 중 딥링크(https://kim2214.github.io/petmap/place?id=… 또는 petmap://place/{id}) 수신 → 상세로 push.
     // 콜드 스타트 딥링크는 NavHost 가 Activity 인텐트에서 자동 처리한다.
@@ -303,9 +315,15 @@ internal fun HandleIncomingPlaceLinks(links: PlaceLinkInbox, navController: NavC
     LaunchedEffect(pendingDeepLink, backStackEntry != null) {
         val placeId = pendingDeepLink ?: return@LaunchedEffect
         val current = navController.currentBackStackEntry ?: return@LaunchedEffect // 그래프 아직 — 준비되면 다시 돈다
+        // 지금 보고 있는 상세와 같은 장소면 다시 열지 않는다. id 문자열만 비교하면 안 된다: 데이터 갱신 전에 공유된
+        // 옛 링크와 지금 링크는 id 가 달라도 같은 장소라, 둘을 이어서 누르면 보던 상세가 새로 만들어졌다
+        // (launchSingleTop 이라 쌓이지는 않지만 스크롤·펼친 운영시간·쓰던 메모가 사라진다).
+        // (조회하는 동안 다른 링크가 오면 pending 이 바뀌어 이 효과가 취소되고 새 링크로 다시 돈다)
+        val openId = current.arguments?.getString(Routes.DETAIL_ARG_ID)
+            ?.takeIf { current.destination.route == Routes.DETAIL_PATTERN }
+        val alreadyOpen = openId != null &&
+            (openId == placeId || currentPlaceId(openId) == currentPlaceId(placeId))
         links.pending = null
-        val alreadyOpen = current.destination.route == Routes.DETAIL_PATTERN &&
-            current.arguments?.getString(Routes.DETAIL_ARG_ID) == placeId
         if (!alreadyOpen) navController.navigate(Routes.detail(placeId)) { launchSingleTop = true }
     }
 }

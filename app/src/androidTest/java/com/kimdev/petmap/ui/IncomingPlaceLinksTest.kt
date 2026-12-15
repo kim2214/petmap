@@ -48,7 +48,8 @@ class IncomingPlaceLinksTest {
         if (!::links.isInitialized) createInbox()
         compose.setContent {
             nav = rememberNavController()
-            HandleIncomingPlaceLinks(links, nav)
+            // 옛 id → 지금 id (앱에서는 저장소가 같은 장소를 찾아 준다)
+            HandleIncomingPlaceLinks(links, nav) { if (it == LEGACY_ID) PLACE_ID else it }
             if (showHost) {
                 NavHost(nav, startDestination = "home") {
                     composable("home") { Text("home") }
@@ -116,6 +117,47 @@ class IncomingPlaceLinksTest {
     }
 
     @Test
+    fun legacyAndCurrentLinksToSamePlace_keepOpenDetail() {
+        // 데이터 갱신 전에 공유된 링크와 지금 링크는 id 가 달라도 같은 장소다 — 어느 쪽을 먼저 눌러도
+        // 열려 있는 상세를 그대로 둔다(다시 열면 화면이 새로 만들어져 스크롤·펼침 상태가 사라진다)
+        showHost = true
+        setUpScreen()
+        compose.waitForIdle()
+
+        deliver(LEGACY_ID)
+        compose.waitForIdle()
+        deliver(PLACE_ID)
+        compose.waitForIdle()
+        assertEquals(listOf("home", Routes.DETAIL_PATTERN), nav.currentBackStack.value.mapNotNull { it.destination.route })
+        compose.onNodeWithText("detail:$LEGACY_ID").assertExists()
+
+        compose.runOnUiThread { nav.popBackStack() }
+        compose.waitForIdle()
+        deliver(PLACE_ID)
+        compose.waitForIdle()
+        deliver(LEGACY_ID)
+        compose.waitForIdle()
+        assertEquals(listOf("home", Routes.DETAIL_PATTERN), nav.currentBackStack.value.mapNotNull { it.destination.route })
+        compose.onNodeWithText("detail:$PLACE_ID").assertExists()
+    }
+
+    @Test
+    fun linkToAnotherPlace_replacesOpenDetail() {
+        // 같은 장소 판정이 다른 장소 링크까지 막지 않는다. 상세 위의 상세 링크는 launchSingleTop 이라 쌓이지 않고 바뀐다
+        showHost = true
+        setUpScreen()
+        compose.waitForIdle()
+
+        deliver(PLACE_ID)
+        compose.waitForIdle()
+        deliver(OTHER_ID)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("detail:$OTHER_ID").assertExists()
+        assertEquals(listOf("home", Routes.DETAIL_PATTERN), nav.currentBackStack.value.mapNotNull { it.destination.route })
+    }
+
+    @Test
     fun otherLinks_areIgnored() {
         showHost = true
         setUpScreen()
@@ -132,5 +174,7 @@ class IncomingPlaceLinksTest {
 
     private companion object {
         const val PLACE_ID = "행복카페_37.5_127.0"
+        const val LEGACY_ID = "(주)행복카페_37.5_127.0"
+        const val OTHER_ID = "다른카페_35.1_129.0"
     }
 }

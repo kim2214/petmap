@@ -9,6 +9,7 @@ import com.kimdev.petmap.domain.model.Place
 import com.kimdev.petmap.domain.model.PlaceCategory
 import com.kimdev.petmap.domain.model.Region
 import com.kimdev.petmap.domain.model.RegionCount
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -145,3 +146,16 @@ interface PlaceRepository {
     /** [removeFavorite] 가 돌려준 스냅샷을 그대로 되살린다 (메모·순서 보존) */
     suspend fun restoreFavorite(snapshot: FavoriteSnapshot)
 }
+
+/**
+ * [id] 가 지금 데이터에서 가리키는 장소의 id — 옛 공유 링크의 id 면 같은 장소의 지금 id.
+ * 장소를 못 찾거나 조회에 실패하면 받은 id 그대로(같은 장소인지 비교하는 용도라 실패를 알릴 필요가 없다).
+ */
+suspend fun PlaceRepository.currentPlaceId(id: String): String =
+    try {
+        getPlace(id)?.id ?: id
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        id
+    }
