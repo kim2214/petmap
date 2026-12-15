@@ -170,13 +170,29 @@ def geocode_queries(r):
     return out
 
 
+def sido_key(name):
+    """시/도 이름을 옛·새 표기가 같아지는 두 글자로: "강원도"·"강원특별자치도" → 강원, "전라북도"·"전북특별자치도" → 전북.
+    광주·전남은 통합(전남광주통합특별시)으로 한 시/도가 됐으므로 같은 키로 본다."""
+    name = name.strip()
+    key = name[0] + name[2] if len(name) == 4 and name.endswith("도") else name[:2]   # 충청북도 → 충북
+    return "전남" if key == "광주" else key
+
+
 def plausible(hit, r):
-    """지오코딩 결과가 원본 주소와 같은 시/군/구인지 — 엉뚱한 동명 도로로 붙는 것을 막는다."""
+    """지오코딩 결과가 원본 주소와 같은 시/도·시/군/구인지 — 엉뚱한 동명 도로로 붙는 것을 막는다.
+
+    시/군/구 이름만 보면 다른 시의 "중구"·"서구"가 통과한다(부산 중구 주소가 대구 중구로 풀려도 모른다).
+    """
     lat, lng, road, jibun = hit
     if not in_korea(lat, lng):
         return False
     tokens = ((r.get("도로명주소") or "").strip() or (r.get("지번주소") or "").strip()).split()
-    return len(tokens) < 2 or tokens[1] in f"{road} {jibun}"
+    if len(tokens) < 2:
+        return True
+    found = (road or jibun).split()
+    if found and sido_key(found[0]) != sido_key(tokens[0]):
+        return False
+    return tokens[1] in f"{road} {jibun}"
 
 
 def locate_missing(source_rows, cache, fill):
@@ -253,13 +269,24 @@ def district_area_codes(source_rows):
     return codes
 
 
+# 번호 하나만 적은 표기: 숫자와 구분 기호(하이픈·공백·점), 지역번호를 감싼 괄호 "(02)123-4567"
+SINGLE_NUMBER = re.compile(r"(?:\(?\d{2,4}\)|\d)[\d\s.\-]*")
+
+
 def format_phone(raw, area=None):
     """전화번호를 "02-2237-7582" 꼴로 맞춘다. 지역번호 없이 국번부터 적힌 번호는 area(그 시/군/구의 지역번호)를 붙인다.
-    자릿수가 맞지 않거나 지역번호를 알 수 없으면 원문을 그대로 둔다."""
+    자릿수가 맞지 않거나 지역번호를 알 수 없으면 원문을 그대로 둔다.
+
+    번호 하나를 적은 것이 아니면 손대지 않는다 — 숫자만 뽑아 붙이면 다른 번호가 된다:
+    "02-123-4567~8"(범위) → 02-1234-5678, "0311234567(내선 2)" → 031-1234-5672.
+    이미 하이픈으로 나눠 적은 번호의 앞자리가 읽은 지역번호와 다를 때("0130-123-4567")도 그대로 둔다.
+    """
     raw = (raw or "").strip()
     d = re.sub(r"\D", "", raw)
     if not d:
         return ""
+    if not SINGLE_NUMBER.fullmatch(raw):
+        return raw
     if d[0] != "0":
         if len(d) == 8 and d[:2] in NATIONWIDE_PREFIXES:
             return f"{d[:4]}-{d[4:]}"
@@ -275,6 +302,9 @@ def format_phone(raw, area=None):
     rest = d[prefix:]
     if len(rest) not in (7, 8):
         return raw
+    groups = re.findall(r"\d+", raw)
+    if len(groups) >= 3 and groups[0][0] == "0" and len(groups[0]) > prefix:
+        return raw  # 적힌 앞자리가 지역번호보다 길다 — 어디서 끊을지 원문이 말하는 것과 다르다
     return f"{d[:prefix]}-{rest[:-4]}-{rest[-4:]}"
 
 

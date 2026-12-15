@@ -292,6 +292,28 @@ class CleanContactTest(unittest.TestCase):
         self.assertEqual(b.clean_homepage("http://sma.sbculture.or.kr/,"), "http://sma.sbculture.or.kr/")
         self.assertEqual(b.clean_homepage("낙동강체육공원 (gumisports.or.kr)"), "gumisports.or.kr")
 
+    def test_homepage_several_values_without_scheme_keeps_first(self):
+        self.assertEqual(b.clean_homepage("www.mmca.go.kr, www.facebook.com/MMCAKorea, tv.naver.com/mmca"), "www.mmca.go.kr")
+        self.assertEqual(b.clean_homepage("http://a.com, 예약: 010-1234-5678"), "http://a.com")
+
+    def test_homepage_trailing_note_is_dropped(self):
+        self.assertEqual(b.clean_homepage("https://a.com/123 (네이버)"), "https://a.com/123")
+        self.assertEqual(b.clean_homepage("www.a.com 예약문의 010"), "www.a.com")
+
+    def test_homepage_comma_typo_in_host_becomes_dot(self):
+        self.assertEqual(b.clean_homepage("www,e-musictour.com"), "www.e-musictour.com")
+        self.assertEqual(b.clean_homepage("http://www.jincheon,go.kr"), "http://www.jincheon.go.kr")
+        self.assertEqual(b.clean_homepage("kbeautymeseum,org"), "kbeautymeseum.org")
+
+    def test_homepage_comma_inside_url_is_kept(self):
+        url = "http://www.cha.go.kr/View.jsp?mc=NS_04&VdkVgwKey=15,00470000,33"
+        self.assertEqual(b.clean_homepage(url), url)
+
+    def test_homepage_account_name_is_not_an_address(self):
+        self.assertIsNone(b.clean_homepage("인스타그램 @abc.def"))
+        self.assertIsNone(b.clean_homepage("매달2,4번째 일요일"))
+        self.assertEqual(b.clean_homepage("https://band.us/@top10"), "https://band.us/@top10")
+
     def test_homepage_that_is_not_an_address_is_blanked(self):
         for value in ("about:blank#blocked", "매달2,4번째 일요일", "http://mikakorea"):
             self.assertIsNone(b.clean_homepage(value), value)

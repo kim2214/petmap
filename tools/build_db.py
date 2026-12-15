@@ -116,22 +116,39 @@ def clean_phone(phone):
 
 
 _HOST_RE = re.compile(r"(?:https?://)?[\w-]+(?:\.[\w-]+)+")  # 한글 도메인도 주소다
-_ASCII_HOST_RE = re.compile(r"(?:https?://)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+[^\s)]*")
+# 문구에 묻힌 주소. 앞이 "@"·글자면 주소의 시작이 아니다("인스타그램 @abc.def" 의 abc.def 는 계정 이름)
+_ASCII_HOST_RE = re.compile(r"(?<![\w@.-])(?:https?://)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+[^\s)]*")
+_NEXT_VALUE_RE = re.compile(r",\s+|\s+(?=https?:?//)")   # 값 여럿: "a.com, b.com" · "http://a http://b"
+_URL_PIECE_RE = re.compile(r"[!-~]+")                     # 공백으로 끊긴 주소의 나머지 조각(영문·기호만)
+_HOST_COMMA_RE = re.compile(r"^((?:https?://)?[A-Za-z0-9.-]+),(?=[A-Za-z0-9-]+(?:[./]|$))")
 
 
 def clean_homepage(url):
-    """홈페이지 칸의 깨진 값 정리: 주소가 여럿이면 첫 주소만, 주소 안에 낀 공백·끝의 쉼표는 떼고, 스킴 오타("http//")를 고친다.
-    주소가 아닌 값("about:blank#blocked", 점 없는 호스트, 안내 문구)은 비운다. 판단이 안 서면 그대로 둔다."""
+    """홈페이지 칸의 깨진 값 정리: 주소가 여럿이면 첫 주소만, 주소 안에 낀 공백·끝의 쉼표는 떼고, 스킴 오타("http//")와
+    호스트의 쉼표 오타("www,a.com")를 고친다. 주소 뒤에 붙은 안내("… (네이버)", "…, 예약: 010-…")는 뗀다.
+    주소가 아닌 값("about:blank#blocked", 점 없는 호스트, 안내 문구, 계정 이름)은 비운다. 판단이 안 서면 그대로 둔다.
+
+    쉼표는 뒤에 공백이 있을 때만 값의 경계로 본다 — 주소 안의 쉼표("…?VdkVgwKey=15,00470000,33")는 그대로 둔다.
+    """
     if not url:
         return url
-    first = re.split(r"[,\s]+(?=https?:?//)", url.strip())[0]
-    joined = re.sub(r"\s+", "", first).rstrip(",.")
-    joined = re.sub(r"^(https?)(?::/*|//)", r"\1://", joined)
-    if joined.startswith("about:") or "." not in joined:
+    text = url.strip()
+    pieces = _NEXT_VALUE_RE.split(text)[0].split()
+    if not pieces:
         return None
-    if _HOST_RE.match(joined) or not re.search(r"[\s(]", url):
+    joined = pieces[0]
+    for piece in pieces[1:]:  # "http://www.pusan po.or.kr" 는 잇고, "https://a.com/1 (네이버)"·"a.com 문의" 는 끊는다
+        if "(" in piece or not _URL_PIECE_RE.fullmatch(piece):
+            break
+        joined += piece
+    joined = joined.rstrip(",.")
+    joined = re.sub(r"^(https?)(?::/*|//)", r"\1://", joined)
+    joined = _HOST_COMMA_RE.sub(r"\1.", joined)
+    if joined.startswith("about:"):
+        return None
+    if "." in joined and (_HOST_RE.match(joined) or not re.search(r"[\s(]", text)):
         return joined
-    found = _ASCII_HOST_RE.search(url)  # "낙동강체육공원 (gumisports.or.kr)"
+    found = _ASCII_HOST_RE.search(text)  # "낙동강체육공원 (gumisports.or.kr)"
     return found.group(0) if found else None
 
 

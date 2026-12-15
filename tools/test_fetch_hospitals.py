@@ -95,6 +95,21 @@ class GeocodeMissingTest(unittest.TestCase):
         located, _, undecided = f.locate_missing([src], cache, lambda qs: None)
         self.assertEqual((len(located), undecided), (1, 0))
 
+    def test_same_district_name_in_another_city_is_rejected(self):
+        src = self.src(도로명주소="부산광역시 중구 중앙대로 1", 지번주소="")
+        daegu = [35.8690, 128.5940, "대구광역시 중구 중앙대로 1", "대구광역시 중구 동인동 1"]
+        busan = [35.1000, 129.0320, "부산광역시 중구 중앙대로 1", "부산광역시 중구 중앙동 1"]
+        self.assertFalse(f.plausible(daegu, src))
+        self.assertTrue(f.plausible(busan, src))
+
+    def test_renamed_province_still_matches(self):
+        src = self.src(도로명주소="강원도 춘천시 중앙로 1", 지번주소="")
+        self.assertTrue(f.plausible([37.88, 127.73, "강원특별자치도 춘천시 중앙로 1", ""], src))
+        src = self.src(도로명주소="광주광역시 북구 무등로 1", 지번주소="")
+        self.assertTrue(f.plausible([35.17, 126.91, "전남광주통합특별시 북구 무등로 1", ""], src))
+        self.assertEqual(f.sido_key("전라북도"), f.sido_key("전북특별자치도"))
+        self.assertNotEqual(f.sido_key("충청북도"), f.sido_key("충청남도"))
+
     def test_queries_drop_floor_and_building_detail(self):
         self.assertEqual(f.geocode_queries(self.src()),
                          ["서울특별시 종로구 자하문로 35-3", "서울특별시 종로구 통인동 1"])
@@ -147,6 +162,18 @@ class PhoneFormatTest(unittest.TestCase):
         self.assertEqual(f.format_phone("22568275"), "22568275")   # 지역번호를 모름
         self.assertEqual(f.format_phone("03364142"), "03364142")   # 자릿수 부족
         self.assertEqual(f.format_phone("02087032720"), "02087032720")
+
+    def test_format_phone_leaves_what_is_not_one_number(self):
+        # 숫자만 뽑아 붙이면 다른 번호가 된다
+        for raw in ("02-123-4567~8", "0311234567(내선 2)", "02-123-4567, 02-123-4568", "02-123-4567 / 010-1234-5678"):
+            self.assertEqual(f.format_phone(raw), raw)
+        self.assertEqual(f.format_phone("0130-123-4567"), "0130-123-4567")   # 적힌 앞자리가 지역번호가 아니다
+
+    def test_format_phone_reads_common_separators(self):
+        self.assertEqual(f.format_phone("(02)123-4567"), "02-123-4567")
+        self.assertEqual(f.format_phone("02) 123-4567"), "02-123-4567")
+        self.assertEqual(f.format_phone("031.700.1234"), "031-700-1234")
+        self.assertEqual(f.format_phone("02 2237 7582"), "02-2237-7582")
 
     def test_district_area_codes_follow_the_data_not_the_province(self):
         def rows(addr, phone, n):

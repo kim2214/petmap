@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 import build_db as b  # noqa: E402
@@ -60,6 +61,31 @@ class BuildDbClosedTest(unittest.TestCase):
         self.assertFalse(b.is_closed(closed, "PHARMACY", "온누리약국", 37.502, 127.0))   # 약 220m
         self.assertFalse(b.is_closed(closed, "HOSPITAL", "온누리약국", 37.5, 127.0))     # 다른 업종
         self.assertFalse(b.is_closed(closed, "PHARMACY", "새온누리약국", 37.5, 127.0))   # 다른 이름
+
+
+
+class MainTest(unittest.TestCase):
+    """스크립트 전체 경로 — 다른 스크립트의 함수(locate_missing) 반환값이 바뀌면 여기서 걸린다."""
+
+    def test_cache_only_run_writes_closed_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            paths = {}
+            for kind in ("hospitals", "pharmacies"):
+                paths[kind] = os.path.join(d, kind + "_source.csv")
+                rows = [src("행복동물병원", "폐업", closed_date="2024-01-02"),
+                        {**src("좌표없는동물병원", "영업/정상", x="", y=""), "관리번호": "A1",
+                         "도로명주소": "서울특별시 종로구 자하문로 35-3", "지번주소": ""}]
+                with open(paths[kind], "w", encoding="utf-8", newline="") as f:
+                    w = csv.DictWriter(f, fieldnames=list(rows[1]))
+                    w.writeheader()
+                    w.writerows(rows)
+            out = os.path.join(d, "closed.csv")
+            argv = ["fetch_closures.py", f"--out={out}", "--cache-only",
+                    f"--hospitals={paths['hospitals']}", f"--pharmacies={paths['pharmacies']}"]
+            with unittest.mock.patch.object(sys, "argv", argv), unittest.mock.patch("builtins.print"):
+                fc.main()
+            with open(out, encoding="utf-8") as f:
+                self.assertEqual([r["name"] for r in csv.DictReader(f)], ["행복동물병원"] * 2)
 
 
 if __name__ == "__main__":

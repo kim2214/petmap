@@ -86,7 +86,7 @@ def main():
         located = {}
         if cache is not None:
             fill = (lambda qs: 0) if cache_only else (lambda qs: geo.fill_cache(qs, cache, cache_path))
-            located, _ = lo.locate_missing(source, cache, fill)
+            located, _, _ = lo.locate_missing(source, cache, fill)
         found = closed_rows(source, category, located)
         print(f"  {dataset}: 폐업(근처 영업 기록 없음) {len(found)}건")
         rows.extend(found)
