@@ -16,11 +16,22 @@ class ContrastTest {
         assertEquals(1f, contrastRatio(Color.White, Color.White), 0.01f)
     }
 
-    @Test fun `라이트 테마의 브랜드 글자색은 흰 카드와 배경 위에서 AA`() {
-        assertTrue(contrastRatio(GreenText, CardSurface) >= 4.5f)
-        assertTrue(contrastRatio(GreenText, Cream) >= 4.5f)
-        // Green40 을 글자색으로 되돌리면 안 되는 이유
-        assertTrue(contrastRatio(Green40, CardSurface) < 4.5f)
+    @Test fun `라이트 테마의 primary 는 글자색으로 AA`() {
+        // 카드·배경, 내비게이션 바·시트(Container 단계), 다이얼로그(ContainerHigh) 위의 텍스트 버튼·선택 글자
+        listOf(CardSurface, Cream, ContainerLow, Container, ContainerHigh).forEach { surface ->
+            assertTrue("$surface ${contrastRatio(GreenStrong, surface)}", contrastRatio(GreenStrong, surface) >= 4.5f)
+        }
+    }
+
+    @Test fun `라이트 테마의 primary 는 흰 글자를 얹는 면으로 AA`() {
+        // 버튼, 상세의 "영업중" 알약·주 액션, 지도의 "이 지역에서 다시 검색"
+        assertTrue(contrastRatio(Color.White, GreenStrong) >= 4.5f)
+        // 원래 브랜드 그린을 primary 로 되돌리면 안 되는 이유
+        assertTrue(contrastRatio(Color.White, Green40) < 4.5f)
+    }
+
+    @Test fun `다크 테마의 primary 는 얹는 글자색과 AA`() {
+        assertTrue(contrastRatio(Color(0xFF003914), GreenDark) >= 4.5f)
     }
 
     @Test fun `다크 테마의 primary 는 그대로 AA`() {

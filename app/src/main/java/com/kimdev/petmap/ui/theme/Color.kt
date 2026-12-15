@@ -5,10 +5,13 @@ import androidx.compose.ui.graphics.Color
 // ===== 브랜드: 밝은 원색 그린 + 화이트 (시안 v2) =====
 
 // Light
-val Green40 = Color(0xFF22A75A)          // primary (선명한 잎사귀 그린)
-// 흰 배경 위 작은 글자용 그린. Green40 은 흰색과 3.1:1 이라 본문 크기 글자(영업중 뱃지·섹션 제목)에는
-// WCAG AA(4.5:1)에 못 미친다 — 이 색은 흰색 5.2:1, Cream 배경 4.9:1. 버튼·칩 같은 면에는 Green40 을 그대로 쓴다.
-val GreenText = Color(0xFF177D43)
+// 원래의 브랜드 그린(선명한 잎사귀 그린). 흰색과 3.1:1 이라 흰 글자를 얹는 면(버튼·"영업중" 알약)으로도,
+// 흰 배경 위 글자색(텍스트 버튼·선택된 탭)으로도 WCAG AA(4.5:1)에 못 미친다 → 라이트 테마의 primary 로는
+// 쓰지 않고, 어두운 배경 위 강조색(다크 테마의 inversePrimary)으로만 남긴다.
+val Green40 = Color(0xFF22A75A)
+// 라이트 테마 primary. Green40 과 같은 색조를 어둡게 한 것으로, 면과 글자 양쪽에서 AA 를 넘는다:
+// 흰 글자를 얹으면 5.4:1, 글자색으로는 흰 카드 5.4 · Cream 배경 5.1 · 다이얼로그 표면(ContainerHigh) 4.5.
+val GreenStrong = Color(0xFF167A41)
 val GreenContainer = Color(0xFFCFEFD7)   // primaryContainer (연한 그린)
 val OnGreenContainer = Color(0xFF06371A)
 val Sage = Color(0xFF3F8C56)             // secondary (조금 진한 그린)

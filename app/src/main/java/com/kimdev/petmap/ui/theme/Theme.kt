@@ -14,7 +14,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 private val LightColors = lightColorScheme(
-    primary = Green40,
+    primary = GreenStrong,
     onPrimary = Color.White,
     primaryContainer = GreenContainer,
     onPrimaryContainer = OnGreenContainer,
@@ -102,11 +102,11 @@ fun PetMapTheme(
 }
 
 /**
- * 배경 위에 직접 얹는 작은 브랜드색 글자("영업중", 섹션 제목). 라이트에서는 [GreenText] 로 대비를 맞추고,
- * 다크의 primary 는 이미 밝아 그대로 쓴다.
+ * 배경 위에 직접 얹는 작은 브랜드색 글자("영업중", 섹션 제목). 지금은 두 테마 모두 primary 가 글자색으로
+ * AA 를 넘어 그대로 쓴다(ContrastTest 가 지킨다) — primary 를 다시 밝히면 여기서 글자용 색을 따로 줘야 한다.
  */
 val ColorScheme.primaryText: Color
-    @Composable get() = if (LocalIsDarkTheme.current) primary else GreenText
+    @Composable get() = primary
 
 /** WCAG 대비 비율 (1.0 ~ 21.0) */
 fun contrastRatio(a: Color, b: Color): Float {
