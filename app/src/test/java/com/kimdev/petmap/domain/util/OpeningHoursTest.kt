@@ -392,4 +392,25 @@ class OpeningHoursTest {
         assertEquals(true, OpeningHours.isOpenNow("매일 09:00~02:00", null, at(25, 1)))    // 새벽 4시 전 마감은 밤샘
         assertEquals(true, OpeningHours.isOpenNow("매일 00:00~00:00", null, at(25, 3)))    // 종일
     }
+
+    @Test fun `요일표는 12시간제 오타를 읽은 시각으로 적는다`() {
+        val table = OpeningHours.weeklySchedule("월~금 09:00~07:30, 토 9:00 - 4:00", "매주 일요일")!!
+        assertEquals("09:00~19:30", table[0].hours)
+        assertEquals("9:00 - 16:00", table[5].hours)   // 여는 시각·구분자는 원문 그대로
+        assertEquals(null, table[6].hours)
+    }
+
+    @Test fun `요일표는 오타가 아닌 시간을 원문 그대로 적는다`() {
+        assertEquals("15:00~11:00", OpeningHours.weeklySchedule("매일 15:00~11:00", null)!![0].hours)   // 숙박
+        assertEquals("18:00~25:00", OpeningHours.weeklySchedule("매일 18:00~25:00", null)!![0].hours)
+        assertEquals("9:00~18:00", OpeningHours.weeklySchedule("매일 9:00~18:00", null)!![0].hours)
+        val withBreak = OpeningHours.weeklySchedule("매일 11:00~21:00 브레이크타임 15:00~17:00", null)!![0]
+        assertEquals("11:00~21:00" to listOf("15:00~17:00"), withBreak.hours to withBreak.breaks)
+    }
+
+    @Test fun `원문 표기는 오타 구간만 고친다`() {
+        assertEquals("월~토 10:00~19:00 (점심 12:30~13:30)", OpeningHours.displayText("월~토 10:00~07:00 (점심 12:30~13:30)"))
+        assertEquals("예약제 운영, 문의 후 방문", OpeningHours.displayText("예약제 운영, 문의 후 방문"))
+        assertEquals("매일 18:00~02:00", OpeningHours.displayText("매일 18:00~02:00"))
+    }
 }

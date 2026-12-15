@@ -1,5 +1,6 @@
 package com.kimdev.petmap.ui.components
 
+import com.kimdev.petmap.domain.util.OpeningHours
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Arrangement
@@ -87,7 +88,7 @@ fun PlacePreviewSheet(
 
         place.operatingTime?.let {
             Text(
-                text = stringResource(R.string.operating_time_format, it),
+                text = stringResource(R.string.operating_time_format, OpeningHours.displayText(it)),
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 4.dp),
             )

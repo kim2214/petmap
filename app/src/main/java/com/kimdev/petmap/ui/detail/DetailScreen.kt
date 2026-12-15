@@ -235,7 +235,7 @@ private fun DetailContent(
                 }
                 // 요일별로 파싱되면 표로, 아니면(자유 서식) 원문 그대로
                 if (schedule == null) {
-                    InfoRow(Icons.Filled.Schedule, ot, tint = accent)
+                    InfoRow(Icons.Filled.Schedule, OpeningHours.displayText(ot), tint = accent)
                 } else {
                     OperatingHoursRows(schedule, tint = accent)
                 }

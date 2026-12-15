@@ -105,6 +105,23 @@ object OpeningHours {
         return open to if (mistyped) close + NOON else close
     }
 
+    /**
+     * 화면에 보일 시간 구간 표기. 12시간제 오타로 읽은 구간은 읽은 대로("10:00~07:00" → "10:00~19:00") 고쳐 적는다 —
+     * 원문대로 두면 배지는 "영업 종료"인데 표에는 새벽까지 여는 것처럼 보인다. 그 밖의 구간은 원문 그대로.
+     */
+    private fun MatchResult.displayText(): String {
+        val close = toMinutes().second
+        if (close == groupValues[3].toInt() * 60 + groupValues[4].toInt()) return value
+        val closeStart = groups[3]!!.range.first - range.first
+        return value.substring(0, closeStart) + "%02d:%02d".format(close / 60, close % 60)
+    }
+
+    /**
+     * 운영시간 원문을 그대로 보여 줄 때(요일 표로 못 나눈 자유 서식·미리보기·공유) 쓰는 표기.
+     * 12시간제 오타 구간만 [isOpenNow] 가 읽는 시각으로 고치고 나머지는 건드리지 않는다.
+     */
+    fun displayText(operatingTime: String): String = TIME.replace(operatingTime) { it.displayText() }
+
     /** 세그먼트에서 첫 브레이크/정보성 키워드 앞까지 = 영업 시간대 파트 */
     private fun operatingPart(seg: String): String {
         val cut = (BREAK_KEYWORDS + INFO_KEYWORDS)
@@ -128,9 +145,9 @@ object OpeningHours {
             Segment(
                 raw = seg,
                 openRanges = openMatches.map { it.toMinutes() },
-                openTexts = openMatches.map { it.value },
+                openTexts = openMatches.map { it.displayText() },
                 breakRanges = breaks.map { it.toMinutes() },
-                breakTexts = breaks.map { it.value },
+                breakTexts = breaks.map { it.displayText() },
                 alwaysOpen = openMatches.isEmpty() && ALWAYS_OPEN_TABLE.any { open.contains(it) },
             )
         }.toMutableList()

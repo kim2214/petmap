@@ -1,5 +1,6 @@
 package com.kimdev.petmap.core.util
 
+import com.kimdev.petmap.domain.util.OpeningHours
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -39,7 +40,7 @@ fun Context.sharePlace(place: Place) {
         appendLine(place.name)
         appendLine(place.roadAddress)
         place.phone?.let { appendLine(getString(R.string.share_phone_format, it)) }
-        place.operatingTime?.let { appendLine(getString(R.string.share_operating_format, it)) }
+        place.operatingTime?.let { appendLine(getString(R.string.share_operating_format, OpeningHours.displayText(it))) }
         place.closedDays?.let { appendLine(getString(R.string.share_closed_format, it)) }
         petSummary(place)?.let { appendLine(getString(R.string.share_pet_format, it)) }
         // 받은 사람이 바로 위치를 열 수 있도록 좌표 링크 동봉(지도 앱이 무엇이든 열리는 표준 링크)
