@@ -16,7 +16,8 @@
     # --dry-run          에셋을 바꾸지 않고 비교 결과만 본다(빌드 결과는 tools/data/petmap.next.db 에 남는다)
     # --force            아래 안전장치에 걸려도 진행한다: 장소가 크게 줄었다(전체 2%·카테고리 5% 초과) /
     #                    전화·운영시간 같은 항목이 한 카테고리에서 5% 넘게 비었다 / 인허가 원본이 직전보다
-    #                    2% 넘게 줄었다 / 약국 운영시간 보강을 건너뛴다
+    #                    2% 넘게 줄었다 / 약국 운영시간 보강을 건너뛴다 / 좌표를 못 정한 곳이 남았다
+    #                    (지오코딩 일시 오류, 또는 지오코딩 키가 없는데 좌표 캐시에도 없는 주소)
     # --publish          검증까지 통과하면 publish_db.py 로 게시 파일을 만든다(기본 경로 ../kim2214.github.io).
     #                    커밋·푸시는 하지 않는다 — 끝에 나오는 명령을 직접 실행한다.
 
@@ -29,7 +30,8 @@
     3. 식약처 음식점 목록을 새로 받아 새 주소만 지오코딩한다.
     4. build_db.py 로 임시 파일에 빌드(장소 id 는 지금 에셋에서 물려받는다)하고 지금 에셋과 비교한다.
        장소가 하나도 안 바뀌었으면 에셋을 건드리지 않고 끝낸다.
-    5. 에셋을 교체하고 verify_db.py·tools 단위 테스트를 돌린다. 실패하면 이전 에셋으로 되돌린다.
+    5. 새 빌드를 verify_db.py 로 검증한 뒤에 에셋을 교체하고 tools 단위 테스트를 돌린다.
+       검증에 실패하면 에셋은 건드리지 않고, 교체 뒤에 실패하거나 중단(Ctrl-C)되면 이전 에셋으로 되돌린다.
 
 스키마가 바뀌는 갱신은 이 스크립트 대상이 아니다 — /rebuild-db 스킬 참고.
 """
@@ -212,6 +214,24 @@ def shrink_problems(counts, removed=0, filled=None):
     return out
 
 
+def install(new_path, asset, backup, verify, check):
+    """검증한 새 빌드로 에셋을 교체한다. verify(경로)·check() 는 실패하면 예외를 던진다.
+
+    verify 는 교체 **전에** 새 빌드에 돌린다 — 실패하면 에셋은 그대로고 새 빌드도 조사할 수 있게 남는다.
+    교체 뒤의 check 가 실패하거나 중단되면(Ctrl-C 포함) 이전 에셋으로 되돌리고, 새 빌드는 new_path 로 돌려놓는다.
+    """
+    verify(new_path)
+    shutil.copy2(asset, backup)
+    os.replace(new_path, asset)
+    try:
+        check()
+    except BaseException:
+        os.replace(asset, new_path)
+        os.replace(backup, asset)
+        raise
+    os.remove(backup)
+
+
 def main():
     flags = [a for a in sys.argv[1:] if a.startswith("--")]
     opts = dict(a.split("=", 1) if "=" in a else (a, "") for a in flags)
@@ -246,7 +266,8 @@ def main():
                                  + ("\n  맞다면 --force 로 다시 실행" if forceable else ""))
             os.replace(src + ".tmp", src)
         # --offline 은 좌표 캐시만 쓴다(없는 주소를 새로 묻지 않는다)
-        # 지오코딩 일시 오류로 좌표를 못 정한 곳이 있으면 변환 단계가 멈춘다(--force 면 빼고 진행)
+        # 좌표를 못 정한 곳(지오코딩 일시 오류, 키가 없는데 캐시에도 없는 주소)이 있으면 변환 단계가 멈춘다
+        # (--force 면 빼고 진행). 키가 없어도 캐시에 있는 좌표는 쓴다.
         run("tools/fetch_hospitals.py", f"--dataset={dataset}", f"--csv={src}",
             *(["--cache-only"] if offline else []), *([geo.ALLOW_TRANSIENT] if force else []))
     # 인허가 원본에는 운영시간이 없다 — 약국 정보 서비스로 운영시간·전화번호를 채운다
@@ -293,16 +314,12 @@ def main():
         print(f"(--dry-run) 에셋은 그대로. 빌드 결과: {NEXT}")
         return
 
-    backup = os.path.join(DATA, "petmap.prev.db")
-    shutil.copy2(ASSET, backup)
-    os.replace(NEXT, ASSET)
     try:
-        run("tools/verify_db.py")
-        run("-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py")
+        install(NEXT, ASSET, os.path.join(DATA, "petmap.prev.db"),
+                verify=lambda path: run("tools/verify_db.py", path),
+                check=lambda: run("-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py"))
     except subprocess.CalledProcessError:
-        shutil.copy2(backup, ASSET)
-        raise SystemExit("중단: 검증 실패 — 에셋을 이전 상태로 되돌렸다")
-    os.remove(backup)
+        raise SystemExit(f"중단: 검증 실패 — 에셋은 이전 상태다 (빌드 결과: {NEXT})")
     print(f"\n✓ {ASSET} 갱신 (기준일 {label})")
 
     commit = f'git add {ASSET} && git commit -m "장소 데이터 {label}"'

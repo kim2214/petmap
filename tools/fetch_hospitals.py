@@ -20,10 +20,12 @@ pyproj 없이 역 TM → Bessel 지심좌표 → 7변수 Helmert(EPSG:5174 의 t
 기존 DB 의 같은 이름 병원과 대조해 중앙값 오차 수 m 수준임을 확인했다(test_fetch_hospitals.py).
 
 영업 중인데 원본 좌표가 빈 곳(병원 약 240·약국 약 710곳)은 주소를 지오코딩해 살린다 — 지오코딩 키
-(fetch_restaurants.py 와 같은 키·같은 캐시 tools/data/geocode_cache.json)가 있을 때만. 키가 없거나
---no-geocode 면 예전처럼 제외한다. 결과가 원본 주소와 다른 시/군/구면 버린다(plausible).
+(fetch_restaurants.py 와 같은 키·같은 캐시 tools/data/geocode_cache.json)로. --no-geocode 면 예전처럼
+제외한다. 결과가 원본 주소와 다른 시/군/구면 버린다(plausible — 2026 구 개편으로 이름만 바뀐 구는 같은 구로 본다).
 --cache-only 는 캐시에 있는 좌표만 쓰고 새로 묻지 않는다(네트워크·키 불필요 — refresh_data.py --offline).
-지오코딩 일시 오류로 좌표를 못 정한 곳이 남으면 CSV 를 쓰지 않고 멈춘다(--allow-transient: 빼고 쓴다).
+지오코딩 키가 없으면 캐시에 있는 좌표만 쓴다 — 이때 캐시에 답이 없는 주소가 남으면 CSV 를 쓰지 않고 멈춘다
+(키 없는 체크아웃에서 수백 곳이 조용히 빠진 채 빌드되는 것을 막는다).
+지오코딩 일시 오류로 좌표를 못 정한 곳이 남아도 멈춘다. 둘 다 --allow-transient 면 빼고 쓴다.
 
 동물병원은 반려동물 동반이 전제이므로 "반려동물 동반 가능정보"=Y 로 넣고,
 크기·실내외·제한사항은 정보 없음(NULL)으로 둔다.
@@ -46,6 +48,7 @@ DATASETS = {
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36"
 
 sys.path.insert(0, os.path.dirname(__file__))
+import build_db  # noqa: E402  (구 개편 대응표 공유)
 from fetch_restaurants import OUT_COLUMNS  # noqa: E402  (build_db 입력 컬럼 규격 공유)
 
 # --- EPSG:5174 → WGS84 -------------------------------------------------------
@@ -178,6 +181,20 @@ def sido_key(name):
     return "전남" if key == "광주" else key
 
 
+def district_names(sido, district):
+    """그 시/군/구를 가리킬 수 있는 이름들: 2026 구 개편으로 쪼개지거나 합쳐진 구는 옛·새 이름을 함께 돌려준다.
+    인허가 원본은 "인천광역시 중구", 지오코더는 "인천광역시 제물포구"로 적는다 — 이름만 다르고 같은 곳이다."""
+    names = {district}
+    for (s, old), new in build_db.SPLIT_DISTRICTS.items():
+        if sido_key(s) != sido_key(sido):
+            continue
+        if district == old:
+            names.update(new)
+        elif district in new:
+            names.add(old)
+    return names
+
+
 def plausible(hit, r):
     """지오코딩 결과가 원본 주소와 같은 시/도·시/군/구인지 — 엉뚱한 동명 도로로 붙는 것을 막는다.
 
@@ -192,7 +209,8 @@ def plausible(hit, r):
     found = (road or jibun).split()
     if found and sido_key(found[0]) != sido_key(tokens[0]):
         return False
-    return tokens[1] in f"{road} {jibun}"
+    found_text = f"{road} {jibun}"
+    return any(name in found_text for name in district_names(tokens[0], tokens[1]))
 
 
 def locate_missing(source_rows, cache, fill):
@@ -308,6 +326,23 @@ def format_phone(raw, area=None):
     return f"{d[:prefix]}-{rest[:-4]}-{rest[-4:]}"
 
 
+def no_key_stop(undecided, what, allow):
+    """지오코딩 키가 없어 캐시만 썼는데 캐시에 답이 없는 주소가 남았을 때 멈출 메시지(계속해도 되면 None).
+
+    그대로 CSV 를 쓰면 좌표 없는 영업 중 사업장이 통째로 빠진다 — 이미 앱에 있던 수백 곳이 사라지지만
+    refresh_data.py 의 감소 가드(전체 2%·카테고리 5%)에는 걸리지 않는 규모다.
+    """
+    if not undecided:
+        return None
+    if allow:
+        print(f"  ! {what} {undecided}곳은 지오코딩 키가 없어 좌표를 정하지 못해 빠진다")
+        return None
+    return (f"중단: {what} {undecided}곳의 좌표를 정할 수 없다 — 지오코딩 키가 없고 좌표 캐시에도 없는 주소다. "
+            "출력 파일은 그대로 둔다.\n"
+            "  local.properties 에 지오코딩 키를 넣고 다시 실행할 것(fetch_restaurants.py 참고). "
+            "빼고 진행하려면 --allow-transient, 좌표 없는 곳을 모두 빼려면 --no-geocode")
+
+
 def to_rows(source_rows, kind="동물병원", located=None):
     """영업/정상 + 좌표 있는 행 → build_db 입력 행. (제외 건수도 함께 돌려준다)
 
@@ -377,17 +412,23 @@ def main():
     if "--no-geocode" not in sys.argv:
         import fetch_restaurants as geo
         cache_path = args.get("--cache", os.path.join(os.path.dirname(out_path) or ".", "geocode_cache.json"))
+        allow = geo.ALLOW_TRANSIENT in sys.argv
         if "--cache-only" in sys.argv:
             located, missing, _ = locate_missing(source, geo.load_cache(cache_path), lambda qs: 0)
         elif geo.has_geocoding_key():
             cache = geo.load_cache(cache_path)
             located, missing, undecided = locate_missing(
                 source, cache, lambda qs: geo.fill_cache(qs, cache, cache_path))
-            stop = geo.transient_stop(undecided, kind, geo.ALLOW_TRANSIENT in sys.argv)
+            stop = geo.transient_stop(undecided, kind, allow)
             if stop:
                 raise SystemExit(stop)
         else:
-            print("  (지오코딩 키 없음 — 좌표 없는 곳은 제외한다. 키: fetch_restaurants.py 참고)")
+            # 키가 없어도 이미 푼 주소는 캐시에 있다 — 통째로 제외하지 않고 캐시만으로 채운다
+            print("  (지오코딩 키 없음 — 좌표 캐시에 있는 주소만 쓴다. 키: fetch_restaurants.py 참고)")
+            located, missing, undecided = locate_missing(source, geo.load_cache(cache_path), lambda qs: 0)
+            stop = no_key_stop(undecided, kind, allow)
+            if stop:
+                raise SystemExit(stop)
     rows, skipped_status, skipped_coord = to_rows(source, kind, located)
     with open(out_path, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=OUT_COLUMNS)

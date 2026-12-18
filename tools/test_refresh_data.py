@@ -235,5 +235,50 @@ class SourceProblemTest(unittest.TestCase):
         self.assertFalse(forceable)
 
 
+class InstallTest(unittest.TestCase):
+    """에셋 교체: 검증은 교체 전에, 교체 뒤 실패·중단은 이전 에셋으로 복구."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.asset, self.new, self.backup = (os.path.join(self.dir.name, n) for n in ("asset.db", "next.db", "prev.db"))
+        for path, text in ((self.asset, "old"), (self.new, "new")):
+            with open(path, "w") as f:
+                f.write(text)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def read(self, path):
+        with open(path) as f:
+            return f.read()
+
+    def test_success_replaces_asset_and_cleans_up(self):
+        verified = []
+        r.install(self.new, self.asset, self.backup, verify=verified.append, check=lambda: None)
+        self.assertEqual(verified, [self.new])  # 교체 전의 새 빌드를 검증한다
+        self.assertEqual(self.read(self.asset), "new")
+        self.assertFalse(os.path.exists(self.new) or os.path.exists(self.backup))
+
+    def test_failed_verification_leaves_asset_untouched(self):
+        def verify(path):
+            self.assertEqual(self.read(self.asset), "old")  # 검증 시점에 에셋은 아직 그대로
+            raise RuntimeError("스키마 불일치")
+        with self.assertRaises(RuntimeError):
+            r.install(self.new, self.asset, self.backup, verify=verify, check=lambda: None)
+        self.assertEqual(self.read(self.asset), "old")
+        self.assertEqual(self.read(self.new), "new")  # 실패한 빌드는 조사할 수 있게 남는다
+        self.assertFalse(os.path.exists(self.backup))
+
+    def test_failure_or_interrupt_after_replacing_restores_asset(self):
+        for error in (RuntimeError("테스트 실패"), KeyboardInterrupt()):
+            def check():
+                raise error
+            with self.assertRaises(type(error)):
+                r.install(self.new, self.asset, self.backup, verify=lambda path: None, check=check)
+            self.assertEqual(self.read(self.asset), "old")
+            self.assertEqual(self.read(self.new), "new")
+            self.assertFalse(os.path.exists(self.backup))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -374,8 +374,10 @@ class RenamedPlaceTest(unittest.TestCase):
             return db.execute("SELECT name, id, allowedPetSize, sortKey FROM places ORDER BY name").fetchall()
 
     @staticmethod
-    def hospital(name, lat=37.5, lng=127.0, phone="02-549-0275", size=""):
-        return [name, "반려의료", "동물병원", str(lat), str(lng), "서울특별시 강남구 도산대로 213", phone, size, "Y"]
+    def hospital(name, lat=37.5, lng=127.0, phone="02-549-0275", size="", road="서울특별시 강남구 도산대로 213"):
+        return [name, "반려의료", "동물병원", str(lat), str(lng), road, phone, size, "Y"]
+
+    MOVED_ROAD = "서울특별시 강남구 압구정로 100"  # 옮겨 간 자리(약 1.1km) — 주소가 같으면 이름·주소 중복으로 먼저 걸린다
 
     def test_renamed_place_keeps_id_and_pet_info_under_new_name(self):
         places = self.build([self.hospital("24시 스마트동물병원", size="모두 가능")],
@@ -417,6 +419,33 @@ class RenamedPlaceTest(unittest.TestCase):
         cafe = ["행복카페", "반려동물식당카페", "카페", "37.5", "127.0", "서울특별시 강남구 도산대로 213", "02-549-0275", "", "Y"]
         other = ["다른카페", "반려동물식당카페", "카페", "37.5001", "127.0", "서울특별시 강남구 도산대로 213", "02-549-0275", "", "Y"]
         self.assertEqual(2, len(self.build([cafe], [other])))
+
+    def test_relocated_place_keeps_id_and_pet_info_at_new_location(self):
+        # 기본 데이터셋의 옛 자리 + 인허가의 새 자리(약 1.1km) — 같은 이름·같은 전화면 이전한 같은 곳
+        places = self.build([self.hospital("고운동물병원", size="모두 가능")],
+                            [self.hospital("고운동물병원", lat=37.51, road=self.MOVED_ROAD)])
+        self.assertEqual(1, len(places))
+        name, pid, size, _ = places[0]
+        self.assertEqual("고운동물병원_37.5_127.0", pid)  # 즐겨찾기·공유 링크가 이어진다
+        self.assertEqual("모두 가능", size)
+        with sqlite3.connect(self.out) as db:
+            self.assertEqual((self.MOVED_ROAD, 37.51),
+                             db.execute("SELECT roadAddress, lat FROM places").fetchone())
+
+    def test_same_name_and_phone_at_both_spots_in_later_file_are_two_places(self):
+        # 인허가에 두 자리 모두 영업 중이면 번호를 함께 쓰는 두 지점이다 — 옮기지 않는다
+        places = self.build([self.hospital("고운동물병원")],
+                            [self.hospital("고운동물병원"), self.hospital("고운동물병원", lat=37.51, road=self.MOVED_ROAD)])
+        self.assertEqual(2, len(places))
+
+    def test_same_name_far_away_with_another_phone_is_another_place(self):
+        places = self.build([self.hospital("고운동물병원")],
+                            [self.hospital("고운동물병원", lat=37.51, phone="02-555-1234", road=self.MOVED_ROAD)])
+        self.assertEqual(2, len(places))
+
+    def test_same_name_and_phone_far_apart_within_one_file_is_left_alone(self):
+        places = self.build([self.hospital("고운동물병원"), self.hospital("고운동물병원", lat=37.51, road=self.MOVED_ROAD)])
+        self.assertEqual(2, len(places))
 
     def test_name_variant_keeps_the_earlier_name(self):
         # 표기만 다른 이름이면 인허가 등록명으로 바꾸지 않는다 — 중복으로만 뺀다

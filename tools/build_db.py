@@ -745,7 +745,7 @@ def main():
                 f"오류: {csv_path} 에 동반 가능 여부 컬럼({' / '.join(PET_ALLOWED_COLUMNS)})이 없음 — "
                 "동반 가능 장소만 담는 앱 취지상 이 데이터셋은 넣을 수 없다"
             )
-        added = filtered = near_dups = addr_dups = building_dups = closed_dups = renamed = 0
+        added = filtered = near_dups = addr_dups = building_dups = closed_dups = renamed = moved = 0
         # 이 파일에 영업 중으로 실린 (카테고리, 정규화 이름) -> [(lat, lng)]. 앞 파일의 옛 상호가 여기에도
         # 따로 살아 있으면(같은 건물의 두 사업자) 상호 변경으로 보지 않는다.
         file_names = {}
@@ -827,6 +827,25 @@ def main():
                 renamed += 1
                 continue
             road, lot = new_road or new_lot, new_lot
+            # 같은 이름·같은 전화번호가 앞 파일에 다른 자리(150m 밖)로 있고 그 자리에는 이 파일의 같은 이름이 없다
+            # → 이전한 같은 곳. 인허가는 이전하면 같은 기록의 주소가 바뀌므로 폐업 정리에 안 걸리고, 갱신이 느린
+            # 기본 데이터셋의 옛 자리가 새 자리와 나란히 남는다. 앞 장소(id·동반 정보)는 두고 위치만 뒤 파일 것으로
+            # 옮긴다. 주차는 옛 건물 얘기라 비운다. 같은 번호를 쓰는 두 지점이 모두 영업 중이면 옛 자리에도
+            # 이 파일의 같은 이름이 있으므로(file_names) 이전으로 보지 않고 따로 둔다.
+            gone = next((e for e in by_phone.get((category, pkey), ())
+                         if e[3] != file_index and e[4] == key
+                         and not any(near(e[1], e[2], la, ln) for la, ln in file_names.get((category, key), ()))),
+                        None) if pkey and key else None
+            if gone:
+                kept = rows[gone[0]]
+                rows[gone[0]] = kept[:3] + (road, lot, lat, lng) + kept[7:15] + (None,) + kept[16:]
+                gone[1], gone[2] = lat, lng
+                by_name[key].append((lat, lng))
+                if addr:
+                    by_name_addr.add((key, addr))
+                by_cell.setdefault((ci, cj), []).append((lat, lng, category, core))
+                moved += 1
+                continue
             # 주차: Y/N → 1/0, 그 외(컬럼 없음 포함) → NULL
             parking_raw = (first_col(r, "주차 가능여부", "주차장 여부") or "").strip()
             parking = {"Y": 1, "N": 0}.get(parking_raw)
@@ -865,6 +884,7 @@ def main():
         print(f"  {os.path.basename(csv_path)}: 동반가능 Y 이외 제외 {filtered}건, 신규 반영 {added}건, "
               f"이름·150m 중복 제외 {near_dups}건, 같은 이름·주소 중복 제외 {addr_dups}건, 같은 건물·비슷한 이름 중복 제외 {building_dups}건"
               + (f", 같은 전화·상호 변경 반영 {renamed}건" if renamed else "")
+              + (f", 같은 이름·전화 이전 반영 {moved}건" if moved else "")
               + (f", 인허가 폐업 제외 {closed_dups}곳" if closed else ""))
 
     ds = districts.stats

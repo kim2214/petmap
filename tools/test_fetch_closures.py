@@ -87,6 +87,33 @@ class MainTest(unittest.TestCase):
             with open(out, encoding="utf-8") as f:
                 self.assertEqual([r["name"] for r in csv.DictReader(f)], ["행복동물병원"] * 2)
 
+    def test_without_a_key_the_cache_still_marks_relicensed_places_as_open(self):
+        # 같은 이름이 폐업 + (좌표 없이) 영업 중으로 함께 있다. 키가 없다고 캐시를 안 쓰면 폐업으로 잡힌다.
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            paths = {}
+            for kind in ("hospitals", "pharmacies"):
+                paths[kind] = os.path.join(d, kind + "_source.csv")
+                rows = [{**src("행복동물병원", "폐업", closed_date="2024-01-02"), "관리번호": "A0",
+                         "도로명주소": "", "지번주소": ""},
+                        {**src("행복동물병원", "영업/정상", x="", y=""), "관리번호": "A1",
+                         "도로명주소": "서울특별시 종로구 자하문로 35-3", "지번주소": ""}]
+                with open(paths[kind], "w", encoding="utf-8", newline="") as f:
+                    w = csv.DictWriter(f, fieldnames=list(rows[1]))
+                    w.writeheader()
+                    w.writerows(rows)
+            lat, lng = fc.lo.tm5174_to_wgs84(X, Y)
+            with open(os.path.join(d, "geocode_cache.json"), "w", encoding="utf-8") as f:
+                json.dump({"서울특별시 종로구 자하문로 35-3": [lat, lng, "서울특별시 종로구 자하문로 35-3", ""]}, f)
+            out = os.path.join(d, "closed.csv")
+            argv = ["fetch_closures.py", f"--out={out}",
+                    f"--hospitals={paths['hospitals']}", f"--pharmacies={paths['pharmacies']}"]
+            with unittest.mock.patch.object(sys, "argv", argv), unittest.mock.patch("builtins.print"), \
+                    unittest.mock.patch.object(fc.geo, "has_geocoding_key", return_value=False):
+                fc.main()
+            with open(out, encoding="utf-8") as f:
+                self.assertEqual(list(csv.DictReader(f)), [])
+
 
 if __name__ == "__main__":
     unittest.main()

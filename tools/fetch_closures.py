@@ -71,9 +71,11 @@ def main():
     os.makedirs(data_dir, exist_ok=True)
     # 좌표 없는 영업 중 사업장은 fetch_hospitals.py 와 같은 캐시로 지오코딩해 "같은 자리 영업 중" 판정에 넣는다
     cache_path = args.get("--cache", os.path.join(data_dir, "geocode_cache.json"))
-    # --cache-only: 캐시에 있는 좌표만 쓰고 새로 묻지 않는다(네트워크·키 불필요)
-    cache_only = "--cache-only" in sys.argv
-    use_cache = "--no-geocode" not in sys.argv and (cache_only or geo.has_geocoding_key())
+    # --cache-only: 캐시에 있는 좌표만 쓰고 새로 묻지 않는다(네트워크·키 불필요).
+    # 지오코딩 키가 없을 때도 같다 — 캐시를 아예 안 쓰면 좌표 없는 영업 중 사업장이 "같은 자리 영업 중" 판정에서
+    # 빠져, 재허가받은 곳이 폐업으로 잡힌다.
+    cache_only = "--cache-only" in sys.argv or not geo.has_geocoding_key()
+    use_cache = "--no-geocode" not in sys.argv
     cache = geo.load_cache(cache_path) if use_cache else None
     rows = []
     for dataset, category in DATASETS.items():

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """fetch_hospitals.py 테스트: python3 -m unittest tools/test_fetch_hospitals.py"""
+import csv
 import math
 import os
 import sys
@@ -110,6 +111,19 @@ class GeocodeMissingTest(unittest.TestCase):
         self.assertEqual(f.sido_key("전라북도"), f.sido_key("전북특별자치도"))
         self.assertNotEqual(f.sido_key("충청북도"), f.sido_key("충청남도"))
 
+    def test_district_renamed_by_2026_split_still_matches(self):
+        # 인허가 원본은 옛 구 이름, 지오코더는 새 구 이름 — 같은 곳이다
+        src = self.src(도로명주소="인천광역시 중구 신포로 1", 지번주소="")
+        self.assertTrue(f.plausible([37.47, 126.62, "인천광역시 제물포구 신포로 1", ""], src))
+        self.assertTrue(f.plausible([37.49, 126.49, "인천광역시 영종구 신포로 1", ""], src))
+        self.assertFalse(f.plausible([37.45, 126.70, "인천광역시 남동구 신포로 1", ""], src))
+        # 반대 방향(원본이 새 이름, 결과가 옛 이름)도 같다
+        src = self.src(도로명주소="인천광역시 서해구 서곶로 1", 지번주소="")
+        self.assertTrue(f.plausible([37.54, 126.67, "인천광역시 서구 서곶로 1", ""], src))
+        # 다른 시의 "중구" 가 새 이름으로 통과하지는 않는다
+        src = self.src(도로명주소="부산광역시 중구 중앙대로 1", 지번주소="")
+        self.assertFalse(f.plausible([35.10, 129.03, "부산광역시 제물포구 중앙대로 1", ""], src))
+
     def test_queries_drop_floor_and_building_detail(self):
         self.assertEqual(f.geocode_queries(self.src()),
                          ["서울특별시 종로구 자하문로 35-3", "서울특별시 종로구 통인동 1"])
@@ -201,6 +215,54 @@ class LandlineAreaTest(unittest.TestCase):
     def test_busan_district_gets_its_area_code(self):
         rows = [{"전화번호": f"051123456{i}", "도로명주소": "부산광역시 해운대구 센텀로 1"} for i in range(6)]
         self.assertEqual({"부산광역시 해운대구": "051"}, f.district_area_codes(rows))
+
+class NoGeocodingKeyTest(unittest.TestCase):
+    """지오코딩 키가 없는 체크아웃: 좌표 없는 곳을 통째로 빼지 않고 캐시로 채우며, 캐시에도 없으면 멈춘다."""
+    ADDRESS = "서울특별시 종로구 자하문로 35-3"
+
+    def run_main(self, cache, *flags):
+        import contextlib
+        import io
+        import json
+        import tempfile
+        import unittest.mock
+        import fetch_restaurants as geo
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "source.csv")
+            row = {"관리번호": "A1", "영업상태명": "영업/정상", "사업장명": "좌표없는동물병원", "좌표정보(X)": "",
+                   "좌표정보(Y)": "", "도로명주소": self.ADDRESS, "지번주소": "", "전화번호": "", "최종수정시점": ""}
+            with open(src, "w", encoding="utf-8", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=list(row))
+                w.writeheader()
+                w.writerow(row)
+            cache_path = os.path.join(d, "geocode_cache.json")
+            if cache is not None:
+                with open(cache_path, "w", encoding="utf-8") as fh:
+                    json.dump(cache, fh)
+            out = os.path.join(d, "hospitals.csv")
+            argv = ["fetch_hospitals.py", f"--csv={src}", f"--out={out}", f"--cache={cache_path}", *flags]
+            with unittest.mock.patch.object(sys, "argv", argv), \
+                    unittest.mock.patch.object(geo, "has_geocoding_key", return_value=False), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                f.main()
+            with open(out, encoding="utf-8") as fh:
+                return [r["시설명"] for r in csv.DictReader(fh)]
+
+    def test_cached_coordinates_are_used_without_a_key(self):
+        cache = {self.ADDRESS: [37.5790, 126.9712, self.ADDRESS, ""]}
+        self.assertEqual(self.run_main(cache), ["좌표없는동물병원"])
+
+    def test_address_missing_from_cache_stops_instead_of_dropping_the_place(self):
+        with self.assertRaises(SystemExit) as stop:
+            self.run_main(None)
+        self.assertIn("지오코딩 키", str(stop.exception))
+
+    def test_allow_transient_drops_it_knowingly(self):
+        self.assertEqual(self.run_main(None, "--allow-transient"), [])
+
+    def test_address_known_to_have_no_result_is_not_a_stop(self):
+        self.assertEqual(self.run_main({self.ADDRESS: None}), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,7 +31,7 @@ description: 공공데이터 CSV로 프리빌트 Room DB(app/src/main/assets/pet
    (네이버 Geocoding Client Secret 또는 카카오 REST 키 필요, 좌표 캐시 `tools/data/geocode_cache.json` 재사용).
    이 파일은 **세 번째 인자**로 넘긴다(기본 데이터셋과 이름·150m 중복이면 기본 쪽이 유지된다).
    동물병원 보강: 지방행정 인허가 "동물병원"(전국 약 1만 건 중 영업/정상·좌표 있는 약 5,300곳) →
-   `python3 tools/fetch_hospitals.py` 가 받아 `tools/data/hospitals.csv` 를 만든다(영업 중인데 좌표가 빈 곳은 지오코딩 키가 있을 때 주소로 좌표를 채운다 — 음식점과 같은 캐시, 다른 시/군/구로 붙은 결과는 버림. 원본 좌표 EPSG:5174 를
+   `python3 tools/fetch_hospitals.py` 가 받아 `tools/data/hospitals.csv` 를 만든다(영업 중인데 좌표가 빈 곳은 주소를 지오코딩해 좌표를 채운다 — 음식점과 같은 캐시, 다른 시/군/구로 붙은 결과는 버림. 키가 없으면 캐시만 쓰고 캐시에 없는 주소가 남으면 멈춘다(`--allow-transient` 로 빼고 진행). 원본 좌표 EPSG:5174 를
    WGS84 로 변환 — `tools/test_fetch_hospitals.py`). 원본은 file.localdata.go.kr 이며 브라우저 UA·Referer 가 없으면 403.
    **네 번째 인자**로 넘긴다 — 기본 데이터셋과 겹치는 약 3,400곳은 이름·150m, 이름·도로명주소, 또는
    같은 건물(30m)·비슷한 이름(`same_building_dup`) 규칙으로 걸러지고 약 1,800곳이 새로 들어간다.
