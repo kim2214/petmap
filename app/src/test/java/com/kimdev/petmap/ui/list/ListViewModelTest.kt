@@ -297,6 +297,49 @@ class ListViewModelTest {
     }
 
     @Test
+    fun `영업중이 한 페이지를 넘으면 조회가 한도 미만이어도 다음 페이지를 불러올 수 있다`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            // 300곳(조회 한도 400 미만) 중 250곳이 영업중: 200곳만 보이고 끝나면 50곳을 볼 길이 없다
+            repo.dataset = (1..250).map { testPlace("o$it", operatingTime = "24시간") } + (1..50).map { testPlace("c$it") }
+            val vm = viewModel()
+            advanceUntilIdle()
+
+            vm.setOpenNowOnly(true)
+            advanceUntilIdle()
+            assertEquals(200, vm.uiState.value.places.size)
+            assertTrue(vm.uiState.value.canLoadMore)
+
+            vm.loadMore()
+            advanceUntilIdle()
+            assertEquals(250, vm.uiState.value.places.size)
+            assertFalse(vm.uiState.value.canLoadMore)
+        }
+
+    @Test
+    fun `이름순 첫 진입에서도 위치를 알면 카드에 거리가 채워진다 - 위치가 조회보다 늦어도`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            repo.dataset = listOf(testPlace("a", lat = 37.51, lng = 127.0))
+            locationProvider.delayMs = 1_000 // 첫 조회가 끝난 뒤에야 위치가 들어온다
+            val vm = viewModel(location = UserLocation(37.5, 127.0))
+            advanceTimeBy(500)
+            assertEquals(listOf("a"), vm.uiState.value.places.map { it.id })
+
+            advanceUntilIdle()
+            val distance = vm.uiState.value.places.single().distanceMeters
+            assertTrue("≈ 1.1km 이어야 함: $distance", distance != null && distance in 1000.0..1300.0)
+            assertEquals(1, repo.searchCount) // 다시 조회하지 않고 거리만 채웠다
+        }
+
+    @Test
+    fun `이름순 첫 진입에서 위치를 바로 알면 첫 결과부터 거리가 있다`() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.dataset = listOf(testPlace("a", lat = 37.51, lng = 127.0))
+        val vm = viewModel(location = UserLocation(37.5, 127.0))
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.places.single().distanceMeters != null)
+    }
+
+    @Test
     fun `지역을 고르면 그 지역만 조회되고 SavedStateHandle 에 보존된다`() = runTest(mainDispatcherRule.testDispatcher) {
         repo.dataset = listOf(
             testPlace("goyang", roadAddress = "경기도 고양시 덕양구 동세로 19"),

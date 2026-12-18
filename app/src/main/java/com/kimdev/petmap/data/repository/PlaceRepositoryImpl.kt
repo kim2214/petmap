@@ -338,6 +338,8 @@ class PlaceRepositoryImpl @Inject constructor(
     ): List<Place> {
         val (cats, catCount) = catsOf(categories)
         val match = PlaceFts.match(query)
+        // search() 와 같다: 검색어는 있는데 색인할 글자가 없으면("🐶", "…") 주변 전체가 아니라 결과 없음
+        if (match == null && query.isNotBlank()) return emptyList()
         val box = radiusKm?.let { boundingBox(userLat, userLng, it) } ?: WORLD_BOX
         val weight = PetFilter.effectiveWeight(petFilters, myPetKg)
         val rows = if (match == null) {

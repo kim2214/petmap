@@ -207,13 +207,10 @@ class ListViewModel @Inject constructor(
                     petFilters = key.petFilters, myPetKg = key.myPetKg, region = key.region, limit = fetchLimit,
                 )
             } else {
-                val results = repository.search(
+                repository.search(
                     key.query, key.categories, petFilters = key.petFilters, myPetKg = key.myPetKg,
                     region = key.region, limit = fetchLimit,
                 )
-                // 위치를 알면 거리순 정렬을 켜지 않아도 카드에 거리를 표시한다
-                if (loc == null) results
-                else results.map { it.copy(distanceMeters = distanceMeters(loc.lat, loc.lng, it.lat, it.lng)) }
             }
             val visible = if (key.openNowOnly) {
                 val now = LocalDateTime.now()
@@ -224,8 +221,15 @@ class ListViewModel @Inject constructor(
             } else {
                 fetched
             }
-            // 한도를 꽉 채워 돌아왔다면 DB 에 더 남아 있을 수 있다(필터 후 개수가 아니라 조회 개수로 판단)
-            FetchResult(visible.take(pageLimit), hasMore = fetched.size >= fetchLimit)
+            // 한도를 꽉 채워 돌아왔다면 DB 에 더 남아 있을 수 있다(필터 후 개수가 아니라 조회 개수로 판단).
+            // 영업중은 두 배로 가져오므로, 조회는 한도 미만이어도 걸러진 결과가 한 페이지를 넘을 수 있다 —
+            // 그 넘친 분량도 "더 있음"이다(빼먹으면 잘려 나간 장소를 끝까지 스크롤해도 볼 수 없다).
+            // 위치를 알면 거리순을 켜지 않아도 카드에 거리를 표시한다. 첫 조회는 위치보다 먼저 시작하므로
+            // 시작할 때 잡은 loc 이 아니라 지금의 위치를 다시 읽는다.
+            FetchResult(
+                visible.take(pageLimit).withDistancesFrom(userLocation),
+                hasMore = fetched.size >= fetchLimit || visible.size > pageLimit,
+            )
         }.onSuccess { result ->
             val canLoadMore = result.hasMore && pageLimit < MAX_LIMIT
             _uiState.update {
@@ -281,7 +285,10 @@ class ListViewModel @Inject constructor(
             _uiState.update { it.copy(hasLocation = userLocation != null) }
             initialLocateDone = true
             when {
-                !_uiState.value.sortByDistance -> Unit
+                // 이름순: 다시 조회할 것 없이 이미 보이는 카드에 거리만 채운다
+                // (아직 도는 조회는 끝날 때 위치를 다시 읽는다 — runSearch)
+                !_uiState.value.sortByDistance ->
+                    _uiState.update { it.copy(places = it.places.withDistancesFrom(userLocation)) }
                 // 위치를 뒤늦게 확보했고 거리순 정렬이 켜져 있으면 거리 반영을 위해 재조회
                 userLocation != null -> refreshSearch()
                 // 프로세스 재생성으로 거리순이 복원됐는데 위치를 못 얻음: 칩만 켜진 채 전국 이름순이 나오고,
@@ -307,6 +314,11 @@ class ListViewModel @Inject constructor(
     }
 
     private data class FetchResult(val places: List<Place>, val hasMore: Boolean)
+
+    /** 거리가 비어 있는 카드에 [loc] 기준 거리를 채운다(거리순 조회는 저장소가 이미 채워 준다) */
+    private fun List<Place>.withDistancesFrom(loc: UserLocation?): List<Place> =
+        if (loc == null) this
+        else map { if (it.distanceMeters != null) it else it.copy(distanceMeters = distanceMeters(loc.lat, loc.lng, it.lat, it.lng)) }
 
     /** 현재 검색 조건으로 즉시 재조회(위치 뒤늦은 확보·에러 후 재시도). */
     private fun refreshSearch() = launchSearch(_uiState.value.searchKey())

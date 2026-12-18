@@ -153,6 +153,18 @@ class PlaceRepositoryImplTest {
     }
 
     @Test
+    fun searchNearby_blankQueryBrowsesNearby_symbolOnlyQueryReturnsNothing() = runBlocking {
+        db.insertPlace("near", name = "가까운카페", lat = 37.51, lng = 127.0)
+        db.buildFtsIndex()
+
+        // 빈 검색어 → 주변 브라우징
+        assertEquals(listOf("near"), repo.searchNearby("", emptySet(), userLat = 37.5, userLng = 127.0).map { it.id })
+        // 색인 가능한 글자가 없는 검색어 → search() 와 같이 결과 없음 (주변 전체가 검색 결과처럼 나오면 안 된다)
+        assertTrue(repo.searchNearby("!!", emptySet(), userLat = 37.5, userLng = 127.0).isEmpty())
+        assertTrue(repo.searchNearby("🐶", emptySet(), userLat = 37.5, userLng = 127.0).isEmpty())
+    }
+
+    @Test
     fun toggleFavorite_addsThenRemoves() = runBlocking {
         db.insertPlace("p1", name = "단골카페")
         val place = repo.getPlace("p1")!!

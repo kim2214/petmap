@@ -194,8 +194,11 @@ class MapViewModel @Inject constructor(
     // 검색 확정(마커 모드 진입/갱신) 잡. fetchJob 과 별도로 들어야 clearSearch 가 "진행 중인 검색"만
     // 정확히 취소할 수 있다 — 취소하지 않으면 ✕ 를 누른 뒤에 결과가 도착해 빈 검색창 + 마커 모드가 된다.
     private var searchJob: Job? = null
-    // 첫 진입 현재 위치 이동을 이미 처리했는지(중복 이동 방지)
-    private var initialLocationHandled = false
+    // 첫 진입 현재 위치 이동을 이미 처리했는지(중복 이동 방지). 프로세스 재생성 후에도 남아야 한다 —
+    // 화면은 보던 카메라를 복원하는데 이 값만 잊으면 복원 직후 내 위치로 다시 날아간다.
+    private var initialLocationHandled: Boolean
+        get() = savedStateHandle[KEY_INITIAL_LOCATION_HANDLED] ?: false
+        set(value) { savedStateHandle[KEY_INITIAL_LOCATION_HANDLED] = value }
     // "지도에서 보기"로 push 된 지도인가(라우트 인자). 있으면 초기 현재 위치 이동을 양보하고
     // 첫 조회를 그 장소 주변으로 한다. 프로세스 사망 복원 시에도 같은 장소를 다시 비춘다.
     private val focusPlaceId: String? = savedStateHandle[Routes.MAP_ARG_FOCUS]
@@ -764,6 +767,7 @@ class MapViewModel @Inject constructor(
         private const val KEY_CATEGORIES = "map_categories"
         private const val KEY_PET_FILTERS = "map_pet_filters"
         private const val KEY_OPEN_NOW = "map_open_now"
+        private const val KEY_INITIAL_LOCATION_HANDLED = "map_initial_location_handled"
 
         /**
          * 이 줌 미만에선 개별 로우 대신 SQL 그리드 집계로 개요를 그린다.

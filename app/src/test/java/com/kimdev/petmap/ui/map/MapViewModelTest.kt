@@ -37,8 +37,38 @@ class MapViewModelTest {
     private val repo = FakePlaceRepository()
     private val petProfileStore = FakePetProfileStore()
 
+    private val locationProvider = FakeLocationProvider()
+
     private fun viewModel(savedState: SavedStateHandle = SavedStateHandle()): MapViewModel =
-        MapViewModel(repo, FakeRecentSearchStore(), petProfileStore, FakeLocationProvider(), mainDispatcherRule.testDispatcher, savedState)
+        MapViewModel(repo, FakeRecentSearchStore(), petProfileStore, locationProvider, mainDispatcherRule.testDispatcher, savedState)
+
+    @Test
+    fun `첫 진입 현재 위치 이동은 한 번뿐이고 프로세스 재생성 후에도 다시 하지 않는다`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            locationProvider.location = com.kimdev.petmap.core.location.UserLocation(35.1, 129.0)
+            val saved = SavedStateHandle()
+            val vm = viewModel(saved)
+            advanceUntilIdle()
+            val received = mutableListOf<MapEvent>()
+            val job = launch { vm.events.toList(received) }
+
+            vm.moveToCurrentLocationOnce()
+            advanceUntilIdle()
+            vm.moveToCurrentLocationOnce() // 권한 상태가 다시 보고돼도 한 번만
+            advanceUntilIdle()
+            assertEquals(1, received.filterIsInstance<MapEvent.MoveToLocation>().size)
+            job.cancel()
+
+            // 같은 SavedStateHandle 로 재생성: 화면이 복원한 카메라를 내 위치로 끌고 가면 안 된다
+            val restored = viewModel(saved)
+            advanceUntilIdle()
+            val afterRestore = mutableListOf<MapEvent>()
+            val job2 = launch { restored.events.toList(afterRestore) }
+            restored.moveToCurrentLocationOnce()
+            advanceUntilIdle()
+            assertTrue(afterRestore.filterIsInstance<MapEvent.MoveToLocation>().isEmpty())
+            job2.cancel()
+        }
 
     @Test
     fun `지역을 고르면 그 지역 장소 범위로 FitRegion 을 보내고 없으면 RegionEmpty`() = runTest(mainDispatcherRule.testDispatcher) {

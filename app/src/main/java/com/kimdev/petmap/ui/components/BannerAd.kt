@@ -97,6 +97,9 @@ fun BannerAd(modifier: Modifier = Modifier, visible: Boolean = true) {
     val active = resumed && visible
     LaunchedEffect(adView, active) {
         if (active) adView.resume() else adView.pause()
+        // 재시도를 다 쓴 채 멈춰 있었다면(오프라인으로 시작 등) 다시 보일 때 처음부터 시도한다.
+        // 자동 갱신은 한 번이라도 로드에 성공해야 돌기 때문에, 이게 없으면 세션 내내 빈 배너로 남는다.
+        if (active && attempt >= MAX_RETRY) attempt = 0
     }
 
     LaunchedEffect(adsReady, attempt, adView) {
