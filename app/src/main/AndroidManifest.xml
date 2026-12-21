@@ -61,10 +61,13 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <!-- 경로는 Routes.APP_LINK_PATHS 와 같아야 한다. pathPrefix 로 넓게 받으면 앱이 해석 못 하는
+                     주소(/petmap/places 등)까지 가로채 브라우저 대신 빈손으로 앱만 열린다. -->
                 <data
                     android:scheme="https"
-                    android:host="kim2214.github.io"
-                    android:pathPrefix="/petmap/place" />
+                    android:host="kim2214.github.io" />
+                <data android:path="/petmap/place" />
+                <data android:path="/petmap/place.html" />
             </intent-filter>
             <!-- 구버전 공유 링크(커스텀 스킴) 호환: petmap://place/{placeId} -->
             <intent-filter>

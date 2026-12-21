@@ -123,6 +123,7 @@ fun PetMapNavHost(
             // Activity 인텐트를 자동 처리하고, 실행 중 수신은 MainActivity 의 onNewIntent 리스너가 넘긴다.
             deepLinks = listOf(
                 navDeepLink { uriPattern = Routes.DETAIL_APP_LINK_PATTERN },
+                navDeepLink { uriPattern = Routes.DETAIL_APP_LINK_HTML_PATTERN },
                 navDeepLink { uriPattern = Routes.DETAIL_DEEP_LINK_PATTERN },
             ),
             // 상세는 오른쪽에서 밀려 들어오는 push 전환

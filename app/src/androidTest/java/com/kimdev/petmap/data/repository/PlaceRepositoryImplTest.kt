@@ -341,4 +341,27 @@ class PlaceRepositoryImplTest {
 
         assertEquals(listOf("행복카페_37.50005_127.0"), db.favoriteDao().getAll().map { it.id })
     }
+
+    /**
+     * DB 를 열 수 없으면(에셋 복사 실패 — 저장 공간 부족과 같은 경로) Room Flow 는 예외를 던진다.
+     * 저장소가 이를 빈 값으로 바꿔 줘야 화면 시작과 함께 구독하는 ViewModel 이 죽지 않고 "준비 실패" 안내를 띄운다.
+     */
+    @Test
+    fun favoriteFlows_emitEmptyInsteadOfThrowing_whenDatabaseCannotOpen() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "unopenable_repo_test.db"
+        context.deleteDatabase(name)
+        val broken = Room.databaseBuilder(context, PetMapDatabase::class.java, name)
+            .createFromAsset("no_such_asset.db")
+            .build()
+        try {
+            val brokenRepo =
+                PlaceRepositoryImpl(broken.placeDao(), broken.favoriteDao(), broken.metaDao(), backup, Dispatchers.IO)
+            assertEquals(emptySet<String>(), brokenRepo.observeFavoriteIds().first())
+            assertEquals(emptyList<Any>(), brokenRepo.observeFavorites().first())
+        } finally {
+            broken.close()
+            context.deleteDatabase(name)
+        }
+    }
 }

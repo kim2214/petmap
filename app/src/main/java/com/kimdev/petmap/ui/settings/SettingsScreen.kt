@@ -54,8 +54,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -241,6 +243,8 @@ fun SettingsScreen(
                     },
                 ),
                 onClick = viewModel::checkDataUpdate,
+                // 눌러도 화면이 바뀌지 않고 이 줄의 설명만 "확인 중 → 최신이에요"로 바뀐다 → 스크린 리더에 알린다
+                announceChanges = true,
             )
         }
 
@@ -381,17 +385,20 @@ private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+/** [announceChanges]: 설명([subtitle])이 제자리에서 바뀌는 줄 — 바뀔 때마다 스크린 리더가 읽는다 */
 @Composable
-private fun SettingRow(
+internal fun SettingRow(
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
+    announceChanges: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(role = Role.Button) { onClick() } else Modifier)
+            .then(if (announceChanges) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

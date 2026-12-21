@@ -6,6 +6,8 @@
 # - keystore.properties 없음 → assembleRelease 는 디버그 서명 폴백(경고만).
 #   R8/리소스 축소 회귀를 배포 전에 잡는 것이 목적이므로 서명 종류는 무관하다.
 #   (스토어 업로드용 bundleRelease 는 로컬에서 릴리스 키스토어로 수행)
+# - 마지막 단계는 스토어 빌드와 같은 경로(bundleRelease + Firebase 플러그인)를 자리표시 google-services.json 으로
+#   돌린다. 값이 가짜라 Crashlytics 매핑 업로드만 뺀다 — 플러그인 적용·R8·번들 패키징이 깨지는지를 본다.
 name: CI
 
 on:
@@ -57,6 +59,25 @@ jobs:
       # 프로필 생성기는 기기에서만 돌지만, 화면 라벨·API 변경으로 컴파일이 깨지는 건 미리 잡는다
       - name: Baseline Profile 생성기 컴파일
         run: ./gradlew :baselineprofile:compileNonMinifiedReleaseKotlin
+
+      # 위 단계들은 google-services.json 없이 돈다 → Firebase 플러그인(google-services·crashlytics)이 붙은
+      # 실제 스토어 빌드 경로는 검증되지 않는다. 자리표시 설정을 만들어 같은 경로로 번들을 만든다.
+      # 이 단계가 Firebase 설정 파일을 만들므로 반드시 다른 Gradle 단계 뒤에 둔다.
+      - name: 스토어 번들 경로 (bundleRelease + Firebase 플러그인)
+        run: |
+          cat > app/google-services.json <<'JSON'
+          {
+            "project_info": {"project_number": "000000000000", "project_id": "petmap-ci", "storage_bucket": "petmap-ci.appspot.com"},
+            "client": [{
+              "client_info": {"mobilesdk_app_id": "1:000000000000:android:0000000000000000", "android_client_info": {"package_name": "com.kimdev.petmap"}},
+              "oauth_client": [],
+              "api_key": [{"current_key": "ci-placeholder"}],
+              "services": {"appinvite_service": {"other_platform_oauth_client": []}}
+            }],
+            "configuration_version": "1"
+          }
+          JSON
+          ./gradlew :app:bundleRelease -PallowDebugSigning -x uploadCrashlyticsMappingFileRelease
 
       - name: 리포트 업로드 (테스트/린트)
         if: always()

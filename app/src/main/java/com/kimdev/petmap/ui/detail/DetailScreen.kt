@@ -561,8 +561,7 @@ private fun LocationMiniMap(place: Place, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .height(180.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .semantics { contentDescription = mapContentDesc },
+            .clip(RoundedCornerShape(16.dp)),
     ) {
         NaverMap(
             modifier = Modifier.fillMaxSize(),
@@ -595,11 +594,17 @@ private fun LocationMiniMap(place: Place, onClick: () -> Unit) {
                 anchor = MarkerAnchor,
             )
         }
-        // 제스처가 모두 꺼진 미리보기 지도 → 탭하면 본 지도에서 열리게 전체를 클릭 영역으로 덮는다
+        // 제스처가 모두 꺼진 미리보기 지도 → 탭하면 본 지도에서 열리게 전체를 클릭 영역으로 덮는다.
+        // 설명을 바깥 Box 에 두면 스크린 리더에서 "○○ 위치 지도"(동작 없음)와 이름 없는 버튼 둘로 갈린다 →
+        // 누르는 노드 하나에 설명·역할·동작을 모은다.
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clickable(onClickLabel = stringResource(R.string.detail_show_on_map)) { onClick() },
+                .clickable(
+                    onClickLabel = stringResource(R.string.detail_show_on_map),
+                    role = Role.Button,
+                ) { onClick() }
+                .semantics { contentDescription = mapContentDesc },
         )
     }
 }

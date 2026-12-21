@@ -25,6 +25,9 @@ import com.kimdev.petmap.R
 /**
  * 즐겨찾기 하트 토글 버튼 (카드/상세 공용).
  * 켜는 순간 하트가 통통 튀는 스프링 팝 + 색 전환 애니메이션.
+ *
+ * [placeName] 은 목록 카드처럼 하트가 여러 개 보이는 화면에서 넘긴다 — 스크린 리더가 버튼만 따로 읽을 때
+ * "즐겨찾기 추가"만으로는 어느 장소인지 알 수 없다. 장소가 하나뿐인 화면(상세)에서는 생략한다.
  */
 @Composable
 fun FavoriteIconButton(
@@ -32,9 +35,10 @@ fun FavoriteIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     uncheckedTint: Color = MaterialTheme.colorScheme.outline,
+    placeName: String? = null,
 ) {
     IconButton(onClick = onClick, modifier = modifier) {
-        AnimatedFavoriteIcon(isFavorite = isFavorite, uncheckedTint = uncheckedTint)
+        AnimatedFavoriteIcon(isFavorite = isFavorite, uncheckedTint = uncheckedTint, placeName = placeName)
     }
 }
 
@@ -46,6 +50,7 @@ fun FavoriteIconButton(
 fun AnimatedFavoriteIcon(
     isFavorite: Boolean,
     uncheckedTint: Color = MaterialTheme.colorScheme.outline,
+    placeName: String? = null,
 ) {
     val scale = remember { Animatable(1f) }
     // 최초 컴포지션(화면 진입·스크롤 재사용)에서는 튀지 않도록 이전 값과 비교한다
@@ -71,7 +76,11 @@ fun AnimatedFavoriteIcon(
     )
     Icon(
         imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-        contentDescription = stringResource(if (isFavorite) R.string.favorite_remove else R.string.favorite_add),
+        contentDescription = if (placeName == null) {
+            stringResource(if (isFavorite) R.string.favorite_remove else R.string.favorite_add)
+        } else {
+            stringResource(if (isFavorite) R.string.favorite_remove_format else R.string.favorite_add_format, placeName)
+        },
         tint = tint,
         modifier = Modifier.graphicsLayer {
             scaleX = scale.value

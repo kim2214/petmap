@@ -36,7 +36,7 @@ com.kimdev.petmap
 │   │   ├── ThemeStore            # 라이트/다크/시스템 테마 (SharedPreferences)
 │   │   ├── PetProfileStore       # 내 반려견 체중 (SharedPreferences) → PetFilter.MY_PET 기준값
 │   │   ├── dao/    PlaceDao(뷰포트·그리드 집계·FTS 검색), FavoriteDao, MetaDao
-│   │   └── entity/ PlaceEntity(약 31,700행, 실내/실외 nullable, maxPetKg, sortKey), FavoriteEntity, MetaEntity(data_date 등 에셋 메타)
+│   │   └── entity/ PlaceEntity(약 31,400행, 실내/실외 nullable, maxPetKg, sortKey), FavoriteEntity, MetaEntity(data_date 등 에셋 메타)
 │   ├── mapper/     Entity ↔ Domain 변환
 │   ├── remote/     DataManifest(원격 manifest.json), DataDownloader(URLConnection — https/file)
 │   ├── update/     PlaceDataUpdaterImpl(다운로드·검증·트랜잭션 교체), PlaceDataUpdateWorker(하루 1회, Wi-Fi)
@@ -111,6 +111,8 @@ naver.map.clientId=네이버클라우드_Maps_ClientID
   즐겨찾기 보존·복원. `build_db.py` 동기화 실수를 잡는 안전망.
   그 밖에 `PlaceDaoTest`(SQL 필터·정렬), `PlaceRepositoryImplTest`(즐겨찾기 미러·끊긴 id 복구),
   `PlaceDataUpdaterImplTest`(원격 데이터 검증·교체·롤백), `Recent*StoreImplTest`,
-  화면 단위 `ui/IncomingPlaceLinksTest`·`MainActivityDeepLinkTest`(실행 중 받은 장소 링크).
+  화면 단위 `ui/IncomingPlaceLinksTest`·`MainActivityDeepLinkTest`(실행 중 받은 장소 링크),
+  `ui/components/AccessibilitySemanticsTest`(스크린 리더가 읽는 하트 버튼 이름·설정 줄 live region).
 - CI(`.github/workflows/ci.yml`): PR/main 푸시마다 `build` 잡(데이터 도구 검사 `verify_db.py`·tools 테스트 +
-  단위 테스트 + Lint + R8 릴리스 빌드 + Baseline Profile 생성기 컴파일)과 `androidTest` 잡(에뮬레이터 API 34 계측 테스트).
+  단위 테스트 + Lint + R8 릴리스 빌드 + Baseline Profile 생성기 컴파일 + 자리표시 Firebase 설정으로 `bundleRelease`)과
+  `androidTest` 잡(에뮬레이터 API 34·36 계측 테스트 — 기기 SQLite 가 API 마다 달라 두 곳에서 돈다).

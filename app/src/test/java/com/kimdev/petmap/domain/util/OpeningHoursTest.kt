@@ -413,4 +413,140 @@ class OpeningHoursTest {
         assertEquals("예약제 운영, 문의 후 방문", OpeningHours.displayText("예약제 운영, 문의 후 방문"))
         assertEquals("매일 18:00~02:00", OpeningHours.displayText("매일 18:00~02:00"))
     }
+
+    // ── 휴무일 요일 범위 ──
+
+    @Test fun `휴무일 요일 범위 - 매주 토~일`() {
+        val ot = "매일 09:00~18:00"
+        assertEquals(false, OpeningHours.isOpenNow(ot, "매주 토~일", at(29, 10)))  // 토
+        assertEquals(false, OpeningHours.isOpenNow(ot, "매주 토~일", at(30, 10)))  // 일
+        assertEquals(true, OpeningHours.isOpenNow(ot, "매주 토~일", at(28, 10)))   // 금
+        val table = OpeningHours.weeklySchedule(ot, "매주 토~일")!!
+        assertEquals(listOf(false, false, false, false, false, true, true), table.map { it.isClosed })
+    }
+
+    @Test fun `휴무일 요일 범위 - 주를 넘기는 범위와 나열 혼합, 요일 접미사`() {
+        val ot = "매일 09:00~18:00"
+        // 토~월 = 토, 일, 월
+        val wrap = "1월1일, 설, 추석 당일, 매주 토~월"
+        assertEquals(false, OpeningHours.isOpenNow(ot, wrap, at(24, 10)))  // 월
+        assertEquals(true, OpeningHours.isOpenNow(ot, wrap, at(25, 10)))   // 화
+        assertEquals(false, OpeningHours.isOpenNow(ot, wrap, at(30, 10)))  // 일
+        // 월~수, 금
+        assertEquals(false, OpeningHours.isOpenNow(ot, "매주 월~수, 금", at(26, 10)))  // 수
+        assertEquals(true, OpeningHours.isOpenNow(ot, "매주 월~수, 금", at(27, 10)))   // 목
+        assertEquals(false, OpeningHours.isOpenNow(ot, "매주 월~수, 금", at(28, 10)))  // 금
+        assertEquals(false, OpeningHours.isOpenNow(ot, "토요일~일요일", at(29, 10)))
+        assertEquals(true, OpeningHours.isOpenNow(ot, "토요일~일요일", at(28, 10)))
+    }
+
+    @Test fun `휴무일 요일 범위 - 격주면 단정하지 않고, 달 범위는 요일로 읽지 않는다`() {
+        val ot = "매일 09:00~18:00"
+        assertEquals(true, OpeningHours.isOpenNow(ot, "격주 토~일", at(29, 10)))
+        assertEquals(true, OpeningHours.isOpenNow(ot, "12월~2월 휴장", at(24, 10)))  // 월요일 — '월~'을 요일로 읽으면 휴무가 된다
+    }
+
+    // ── 계절별 운영시간 ──
+
+    /** 2024-01-08=월, 09=화 */
+    private fun winter(day: Int, hour: Int, min: Int = 0) = LocalDateTime.of(2024, 1, day, hour, min)
+
+    @Test fun `달이 적힌 계절 구간은 그 달에만 적용`() {
+        val ot = "화~일 3~10월 09:00~18:00, 11~2월 09:00~17:00"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(25, 17, 30)))       // 6월 화 17:30 → 여름 시간
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, winter(9, 17, 30)))   // 1월 화 17:30 → 겨울엔 17시 마감
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, winter(9, 16, 30)))
+    }
+
+    @Test fun `요일 없는 계절 구간은 앞 구간의 요일을 따른다 - 쉬는 월요일`() {
+        val ot = "화~일 3~10월 09:00~18:00, 11~2월 09:00~17:00"
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, winter(8, 12)))  // 1월 월요일
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(24, 12)))     // 6월 월요일
+    }
+
+    @Test fun `달 표기 변형 - 월이 양쪽에 붙거나 해를 넘기는 범위, 쉼표 없는 나열`() {
+        assertEquals(false, OpeningHours.isOpenNow("매일 3월~10월 09:00~18:00, 11월~2월 08:30~17:30", null, winter(9, 17, 45)))
+        assertEquals(true, OpeningHours.isOpenNow("매일 3월~10월 09:00~18:00, 11월~2월 08:30~17:30", null, winter(9, 8, 45)))
+        val runOn = "매일 11~3월 08:30~18:00 4~10월 08:30~18:30"
+        assertEquals(false, OpeningHours.isOpenNow(runOn, null, winter(9, 18, 15)))
+        assertEquals(true, OpeningHours.isOpenNow(runOn, null, at(25, 18, 15)))
+    }
+
+    @Test fun `기본 시간에 특정 달만 다른 구간이 붙으면 그 달엔 그 구간만`() {
+        val longer = "매일 09:00~18:00, 7~9월 09:00~19:00"
+        assertEquals(false, OpeningHours.isOpenNow(longer, null, at(25, 18, 30)))                            // 6월
+        assertEquals(true, OpeningHours.isOpenNow(longer, null, LocalDateTime.of(2024, 7, 2, 18, 30)))       // 7월
+        val shorter = "매일 10:00~21:30 ,동절기12월~2월 10:00~21:00"
+        assertEquals(true, OpeningHours.isOpenNow(shorter, null, at(25, 21, 15)))
+        assertEquals(false, OpeningHours.isOpenNow(shorter, null, winter(9, 21, 15)))
+    }
+
+    @Test fun `쉼표로 갈린 달 나열은 한 계절`() {
+        val ot = "매일 2~4월, 10월 09:00~18:00, 5~9월 08:30~18:30"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, LocalDateTime.of(2024, 10, 1, 17, 0)))
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, LocalDateTime.of(2024, 3, 5, 17, 0)))
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, LocalDateTime.of(2024, 3, 5, 18, 15)))
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(25, 18, 15)))
+    }
+
+    @Test fun `쉼표로 떨어진 달 숫자와 계절 조각은 뒤 구간에 붙는다`() {
+        val list = "매일 2~4월, 10월 09:00~18:00, 5~9월 08:30~18:30, 1, 11, 12월 09:00~17:30"
+        assertEquals(true, OpeningHours.isOpenNow(list, null, winter(9, 17, 15)))    // 1월
+        assertEquals(false, OpeningHours.isOpenNow(list, null, winter(9, 17, 45)))
+        assertEquals(true, OpeningHours.isOpenNow(list, null, LocalDateTime.of(2024, 11, 5, 17, 15)))
+        val fiveNine = "매일 10~4월 10:00~18:00, 5, 9월 10:00~19:00, 6~8월 10:00~20:00"
+        assertEquals(true, OpeningHours.isOpenNow(fiveNine, null, LocalDateTime.of(2024, 5, 7, 18, 30)))
+        assertEquals(false, OpeningHours.isOpenNow(fiveNine, null, LocalDateTime.of(2024, 5, 7, 19, 30)))
+        assertEquals(true, OpeningHours.isOpenNow(fiveNine, null, at(25, 19, 30)))   // 6월
+        val split = "화~일 4월~9월 10:00~18:00, 10월~03월, 화~일 10:00~17:00"
+        assertEquals(false, OpeningHours.isOpenNow(split, null, winter(9, 17, 30)))
+        assertEquals(true, OpeningHours.isOpenNow(split, null, winter(9, 16, 30)))
+        assertEquals(true, OpeningHours.isOpenNow(split, null, at(25, 17, 30)))
+        assertEquals(false, OpeningHours.isOpenNow(split, null, winter(8, 12)))      // 월
+    }
+
+    @Test fun `달을 모르는 계절 표기 - 두 계절의 판정이 같을 때만 답한다`() {
+        val ot = "화~일 하절기 09:00~18:00, 동절기 09:00~17:00"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(25, 12)))        // 어느 계절이든 영업
+        assertEquals(null, OpeningHours.isOpenNow(ot, null, at(25, 17, 30)))    // 계절에 따라 갈림
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(25, 19)))       // 어느 계절이든 종료
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(24, 12)))       // 월요일은 어느 계절이든 쉼
+    }
+
+    @Test fun `달을 모르는 계절 표기 - 쉼표 없이 이어지거나 한 계절만 적힌 경우`() {
+        val runOn = "화~일 하절기 10:00~19:00 동절기 10:00~18:00"
+        assertEquals(null, OpeningHours.isOpenNow(runOn, null, at(25, 18, 30)))
+        assertEquals(true, OpeningHours.isOpenNow(runOn, null, at(25, 17)))
+        assertEquals(false, OpeningHours.isOpenNow(runOn, null, at(24, 17)))    // 월
+        val override = "화~일 09:00~18:00, 동절기 09:00~17:00"
+        assertEquals(null, OpeningHours.isOpenNow(override, null, at(25, 17, 30)))
+        assertEquals(true, OpeningHours.isOpenNow(override, null, at(25, 16)))
+        assertEquals(false, OpeningHours.isOpenNow(override, null, at(24, 16)))  // 월
+    }
+
+    @Test fun `계절마다 요일이 다르면 요일도 계절별로 본다`() {
+        val ot = "하절기 수~월 09:00~18:00, 동절기 수~일 10:00~17:00"
+        assertEquals(null, OpeningHours.isOpenNow(ot, null, at(24, 12)))    // 월: 하절기엔 영업, 동절기엔 쉼
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(25, 12)))   // 화: 둘 다 쉼
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(26, 12)))    // 수
+    }
+
+    @Test fun `성수기 표기의 수를 수요일로 읽지 않는다`() {
+        val ot = "매일 09:00~18:00, 성수기 09:00~19:30"
+        assertEquals(null, OpeningHours.isOpenNow(ot, null, at(24, 19)))    // 월 19시: 성수기면 영업
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(24, 12)))
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(26, 20)))   // 수
+    }
+
+    @Test fun `계절별 시간표는 요일 표 대신 원문으로`() {
+        assertNull(OpeningHours.weeklySchedule("화~일 3~10월 09:00~18:00, 11~2월 09:00~17:00", "매주 월요일"))
+        assertNull(OpeningHours.weeklySchedule("매일 하절기 09:00~18:00, 동절기 09:00~17:00", null))
+    }
+
+    @Test fun `시각에 붙은 월은 달로 읽지 않는다`() {
+        // 원본 오타: "18:10월" — 10월로 읽으면 화~목이 10월에만 영업하는 것이 된다
+        val ot = "화, 수, 목 08:30~18:10월, 금 08:30~19:00, 토 08:30~17:00"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(27, 12)))   // 6월 목
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(28, 18, 30)))
+    }
 }

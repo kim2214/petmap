@@ -137,6 +137,7 @@ fun PlaceCard(
             FavoriteIconButton(
                 isFavorite = place.isFavorite,
                 onClick = onToggleFavorite,
+                placeName = place.name,
             )
         }
     }

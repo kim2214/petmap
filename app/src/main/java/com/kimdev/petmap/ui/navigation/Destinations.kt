@@ -54,7 +54,16 @@ object Routes {
      */
     const val APP_LINK_HOST = "kim2214.github.io"
     const val APP_LINK_PATH = "/petmap/place"
+
+    /**
+     * 앱이 받는 App Link 경로 — AndroidManifest 의 intent-filter `android:path` 두 줄과 같아야 한다.
+     * GitHub Pages 는 place.html 을 `/petmap/place` 와 `/petmap/place.html` 양쪽으로 서빙하므로 둘 다 받는다.
+     */
+    val APP_LINK_PATHS = setOf(APP_LINK_PATH, "$APP_LINK_PATH.html")
     const val DETAIL_APP_LINK_PATTERN = "https://$APP_LINK_HOST$APP_LINK_PATH?id={$DETAIL_ARG_ID}"
+
+    /** 같은 페이지의 `.html` 주소 — 콜드 스타트 링크는 NavHost 가 패턴으로 받으므로 따로 등록한다 */
+    const val DETAIL_APP_LINK_HTML_PATTERN = "https://$APP_LINK_HOST$APP_LINK_PATH.html?id={$DETAIL_ARG_ID}"
 
     /** 공유 텍스트에 넣는 상세 링크 (HTTPS App Link). */
     fun detailDeepLink(placeId: String) = "https://$APP_LINK_HOST$APP_LINK_PATH?id=${Uri.encode(placeId)}"
@@ -71,7 +80,7 @@ object Routes {
         val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
         return when {
             uri.scheme.equals("https", ignoreCase = true) && uri.host.equals(APP_LINK_HOST, ignoreCase = true) &&
-                uri.path == APP_LINK_PATH ->
+                uri.path in APP_LINK_PATHS ->
                 uri.rawQuery?.split('&')?.firstNotNullOfOrNull { pair ->
                     val (k, v) = pair.split('=', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
                     if (k == "id") runCatching { java.net.URLDecoder.decode(v, "UTF-8") }.getOrNull() else null

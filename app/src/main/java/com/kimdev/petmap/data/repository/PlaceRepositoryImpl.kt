@@ -8,6 +8,7 @@ import com.kimdev.petmap.data.local.FavoriteBackup
 import com.kimdev.petmap.data.local.PlaceFts
 import com.kimdev.petmap.data.local.SamePlaceMatcher
 import com.kimdev.petmap.data.local.dao.FavoriteDao
+import com.kimdev.petmap.data.local.emptyWhileDbUnavailable
 import com.kimdev.petmap.data.local.dao.MetaDao
 import com.kimdev.petmap.data.local.dao.OPEN_24H_SQL
 import com.kimdev.petmap.data.local.dao.PlaceDao
@@ -517,11 +518,14 @@ class PlaceRepositoryImpl @Inject constructor(
         return ids.mapNotNull { byId[it]?.toDomain() }
     }
 
+    // 두 Flow 는 화면이 뜨자마자 구독된다 — DB 를 못 여는 동안 예외가 올라가면 "준비 실패" 안내 대신 앱이 죽는다.
     override fun observeFavorites(): Flow<List<Place>> =
         favoriteDao.observeAll().map { list -> list.map { it.toDomain() } }
+            .emptyWhileDbUnavailable(emptyList()) { Log.w(TAG, "favorites unavailable: ${it.message}") }
 
     override fun observeFavoriteIds(): Flow<Set<String>> =
         favoriteDao.observeIds().map { it.toSet() }
+            .emptyWhileDbUnavailable(emptySet()) { Log.w(TAG, "favorite ids unavailable: ${it.message}") }
 
     override suspend fun toggleFavorite(place: Place) = writeFavorites {
         if (favoriteDao.exists(place.id)) favoriteDao.deleteById(place.id)

@@ -19,7 +19,9 @@ import java.time.LocalDateTime
  *  - "매일 00:00~24:00", "24시간", "상시 개방", "연중무휴"
  *  - "연중무휴 09:00~18:00"  (무휴 키워드가 있어도 시간표가 있으면 시간표를 따름)
  *  - "매일 11:00~21:00 브레이크타임 15:00~17:00"  (쉼표 유무와 무관, 키워드 뒤 구간은 휴게)
- * 휴무일 예: "매주 일요일", "매주 토, 일", "연중무휴", "법정공휴일",
+ *  - "화~일 3~10월 09:00~18:00, 11~2월 09:00~17:00"  (달이 적힌 구간은 그 달에만)
+ *  - "매일 하절기 09:00~18:00, 동절기 09:00~17:00"  (어느 달인지 모르는 계절 표기 — 두 계절의 판정이 갈리는 시각은 판단불가)
+ * 휴무일 예: "매주 일요일", "매주 토, 일", "매주 토~일", "연중무휴", "법정공휴일",
  *  "2, 4째주 일요일"·"첫째 셋째주 토요일"·"매달 마지막 주 토요일"(날짜로 판정), "격주 일요일"(판단 안 함)
  */
 object OpeningHours {
@@ -59,6 +61,11 @@ object OpeningHours {
         """(?<=\d:\d{2})[\s.;/·]+(?=""" + DAY_TOKEN + """\s*(?:\d{1,2}:\d{2}|휴무|휴진|휴관|휴업|정기휴일|변동))"""
     )
 
+    // 쉼표 없이 이어진 계절 구간의 경계: "하절기 09:30~20:00 동절기 09:30~19:00", "11~3월 08:30~18:00 4~10월 08:30~18:30"
+    private val SEASON_BOUNDARY = Regex(
+        """(?<=\d:\d{2})\s+(?=(?:하절기|동절기|하계|동계|여름|겨울|성수기|비수기|\d{1,2}\s*월?\s*~\s*\d{1,2}\s*월))"""
+    )
+
     // 12시간제 오타 판정 기준: 정오 이전에 열고, 여는 시각보다 이른 오전 4시 이후에 닫는 구간
     private const val NOON = 12 * 60
     private const val EARLIEST_MISTYPED_CLOSE = 4 * 60
@@ -75,6 +82,41 @@ object OpeningHours {
         val isClosed: Boolean = false,
     )
 
+    // 달을 적지 않은 계절 표기. "성수기"·"비수기"의 '수'가 수요일로 읽히지 않게 요일 판정 전에 걷어낸다.
+    private val SEASON_KEYWORDS = listOf("하절기", "동절기", "하계", "동계", "여름", "겨울", "성수기", "비수기")
+
+    // "3~10월", "3월~11월", "7월" — 시각("18:10")이나 두 자리 넘는 숫자에 붙은 것은 달이 아니다
+    private val MONTH_RANGE = Regex("""(?<![\d:])(\d{1,2})\s*월?\s*~\s*(\d{1,2})\s*월""")
+    private val MONTH_SINGLE = Regex("""(?<![\d:])(\d{1,2})\s*월""")
+    private val BARE_NUMBER = Regex("""\s*(\d{1,2})\s*""")
+    private val DAY_OF_MONTH = Regex("""\d\s*일""")
+
+    /**
+     * 구간이 적용되는 계절. [months] 가 있으면 그 달(1~12)에만, null 이면 어느 달인지 알 수 없는 표기
+     * ("하절기", "4월 21일~10월 20일")라 [label] 로만 구분한다.
+     */
+    private data class Season(val months: Set<Int>?, val label: String)
+
+    private fun seasonOf(seg: String): Season? {
+        val singles = MONTH_SINGLE.findAll(seg).map { it.groupValues[1].toInt() }.toList()
+        // 날짜 단위 기간("4월 21일~10월 20일")은 달만으로 나눌 수 없다
+        if (singles.isNotEmpty() && DAY_OF_MONTH.containsMatchIn(seg)) return Season(null, seg.trim())
+        val months = singles.toMutableSet()
+        for (m in MONTH_RANGE.findAll(seg)) {
+            val from = m.groupValues[1].toInt()
+            val to = m.groupValues[2].toInt()
+            months += if (from <= to) (from..to) else (from..12) + (1..to)
+        }
+        if (months.isNotEmpty()) {
+            return if (months.all { it in 1..12 }) Season(months, "") else Season(null, seg.trim())
+        }
+        return SEASON_KEYWORDS.firstOrNull { seg.contains(it) }?.let { Season(null, it) }
+    }
+
+    /** 요일 판정에 쓸 텍스트 — 계절 표기와 달("3~10월"의 '월')을 걷어낸 원문 */
+    private fun dayTextOf(seg: String): String =
+        SEASON_KEYWORDS.fold(seg.replace(MONTH_SINGLE, "")) { s, k -> s.replace(k, "") }
+
     /**
      * 세그먼트(쉼표 분리 단위) 하나의 파싱 결과.
      * 영업 구간은 첫 브레이크/정보성 키워드 "앞"에서만, 휴게 구간은 브레이크 키워드 "뒤"에서만
@@ -83,6 +125,9 @@ object OpeningHours {
      */
     private data class Segment(
         val raw: String,
+        /** 요일 판정용 텍스트. 요일 없는 계절 구간("…, 11~2월 09:00~17:00")은 앞 구간의 것을 물려받는다 */
+        val days: String,
+        val season: Season?,
         val openRanges: List<Pair<Int, Int>>,
         val openTexts: List<String>,
         val breakRanges: List<Pair<Int, Int>>,
@@ -138,12 +183,15 @@ object OpeningHours {
         }
 
     private fun parseSegments(operatingTime: String): List<Segment> {
-        val segs = operatingTime.split(",").flatMap { it.split(RUN_ON_BOUNDARY) }.map { seg ->
+        val pieces = operatingTime.split(",").flatMap { it.split(RUN_ON_BOUNDARY) }.flatMap { it.split(SEASON_BOUNDARY) }
+        val segs = pieces.map { seg ->
             val open = operatingPart(seg)
             val openMatches = TIME.findAll(open).toList()
             val breaks = breakMatches(seg)
             Segment(
                 raw = seg,
+                days = dayTextOf(seg),
+                season = seasonOf(seg),
                 openRanges = openMatches.map { it.toMinutes() },
                 openTexts = openMatches.map { it.displayText() },
                 breakRanges = breaks.map { it.toMinutes() },
@@ -155,8 +203,24 @@ object OpeningHours {
         // 세그먼트는 뒤 세그먼트의 시간을 상속한다(실 데이터의 약 6%가 이 표기).
         for (i in segs.indices.reversed()) {
             val s = segs[i]
+            // 쉼표로 떨어져 나온 계절 표기는 뒤 구간의 것이다:
+            // "1, 11, 12월 09:00~17:30"(달 나열의 숫자), "10월~03월, 화~일 10:00~17:00"(계절만 적힌 조각)
+            if (i + 1 < segs.size && s.isTimeless && s.breakRanges.isEmpty() && !s.isClosedMarker && !hasDaySignal(s.days)) {
+                val next = segs[i + 1]
+                val bareMonth = BARE_NUMBER.matchEntire(s.raw)?.groupValues?.get(1)?.toInt()?.takeIf { it in 1..12 }
+                val carried = when {
+                    bareMonth != null && next.season?.months != null -> Season(next.season.months + bareMonth, "")
+                    s.season != null && (next.season == null || next.season.months != null) -> mergeSeasons(s.season, next.season)
+                    else -> null
+                }
+                if (carried != null) {
+                    segs[i + 1] = next.copy(season = carried)
+                    segs.removeAt(i)
+                    continue
+                }
+            }
             val empty = s.isTimeless && s.breakRanges.isEmpty() && !s.isClosedMarker && !s.raw.contains("변동")
-            if (empty && i + 1 < segs.size && hasDaySignal(s.raw)) {
+            if (empty && i + 1 < segs.size && hasDaySignal(s.days)) {
                 val next = segs[i + 1]
                 segs[i] = s.copy(
                     openRanges = next.openRanges,
@@ -165,13 +229,51 @@ object OpeningHours {
                 )
                 // "월~금, 09:30~19:00, 토 09:30~16:00" — 요일 없이 시간만 있는 뒤 세그먼트는 이 요일의 시간이다.
                 // 따로 두면 "요일 표기 없음 = 매일"로 읽혀 토·일에도 평일 시간이 적용된다.
-                if (!next.isTimeless && !hasDaySignal(next.raw) && !next.raw.contains("공휴일")) {
-                    segs[i] = segs[i].copy(breakRanges = next.breakRanges, breakTexts = next.breakTexts)
+                if (!next.isTimeless && !hasDaySignal(next.days) && !next.raw.contains("공휴일")) {
+                    segs[i] = segs[i].copy(
+                        breakRanges = next.breakRanges,
+                        breakTexts = next.breakTexts,
+                        // "매일 2~4월, 10월 09:00~18:00" — 쉼표로 갈린 달 나열은 한 계절이다
+                        season = mergeSeasons(s.season, next.season),
+                    )
                     segs.removeAt(i + 1)
                 }
             }
         }
+        // "화~일 3~10월 09:00~18:00, 11~2월 09:00~17:00" — 요일 없는 계절 구간은 앞 구간과 같은 요일이다.
+        // 따로 두면 "요일 표기 없음 = 매일"로 읽혀 쉬는 월요일에도 겨울 시간이 적용된다.
+        for (i in 1 until segs.size) {
+            val s = segs[i]
+            if (s.season != null && !hasDaySignal(s.days) && !s.raw.contains("공휴일")) {
+                segs[i] = s.copy(days = segs[i - 1].days)
+            }
+        }
         return segs
+    }
+
+    private fun mergeSeasons(a: Season?, b: Season?): Season? = when {
+        a?.months != null && b?.months != null -> Season(a.months + b.months, "")
+        else -> a ?: b
+    }
+
+    /**
+     * 그 요일·달에 적용될 수 있는 구간 조합들. 보통은 하나다.
+     *  - 달이 적힌 구간이 그 달에 맞으면 그것만 쓴다(계절 표기 없는 기본 구간을 덮는다).
+     *  - 어느 달인지 모르는 계절 표기("하절기"/"동절기")가 있으면 계절마다 하나씩 — 호출부는 조합들의 판정이
+     *    같을 때만 답하고 갈리면 판단불가로 둔다. 계절 표기가 하나뿐이면("09:00~18:00, 동절기 09:00~17:00")
+     *    나머지 계절은 기본 구간이다.
+     */
+    private fun scenarios(segments: List<Segment>, day: Int, month: Int): List<List<Segment>> {
+        val applies = segments.filter { segmentAppliesToDay(it.days, day) }
+        val base = applies.filter { it.season == null }
+        val inMonth = applies.filter { it.season?.months?.contains(month) == true }
+        if (inMonth.isNotEmpty()) return listOf(inMonth)
+        val labels = segments.mapNotNull { s -> s.season?.takeIf { it.months == null }?.label }.distinct()
+        if (labels.isEmpty()) return listOf(base)
+        val variants = labels.map { label ->
+            applies.filter { it.season?.months == null && it.season?.label == label }.ifEmpty { base }
+        }
+        return if (labels.size == 1) variants + listOf(base) else variants
     }
 
     /**
@@ -187,8 +289,10 @@ object OpeningHours {
             return null
         }
         val segments = parseSegments(operatingTime)
+        // 계절마다 시간이 다르면 요일 표 한 장으로 적을 수 없다(합쳐 적으면 긴 쪽 시간만 보인다) → 원문 표시
+        if (segments.any { it.season != null }) return null
         val table = (0..6).map { day ->
-            val applies = segments.filter { segmentAppliesToDay(it.raw, day) }
+            val applies = segments.filter { segmentAppliesToDay(it.days, day) }
             // n째주·마지막 주 휴무는 날짜마다 달라 요일 표에 휴무로 적지 않는다(원문 휴무일 표기가 함께 보인다)
             val closed = closedRules(closedDays).any { it.day == day && it.kind == ClosedKind.WEEKLY } ||
                 applies.any { it.isClosedMarker }
@@ -222,11 +326,27 @@ object OpeningHours {
         val nowMin = now.hour * 60 + now.minute
         val segments = parseSegments(operatingTime)
 
+        val closedYesterday = rules.any { it.closesOn(date.minusDays(1)) }
+        val todays = scenarios(segments, today, date.monthValue)
+        val yesterdays = scenarios(segments, yesterday, date.minusDays(1).monthValue)
+        // 계절 조합이 여럿이면(달을 모르는 "하절기/동절기") 모두 같은 답일 때만 답한다
+        val verdicts = todays.indices.map { i ->
+            openIn(todays[i], yesterdays.getOrElse(i) { yesterdays.last() }, nowMin, closedToday, closedYesterday)
+        }.distinct()
+        return verdicts.singleOrNull()
+    }
+
+    private fun openIn(
+        todays: List<Segment>,
+        yesterdays: List<Segment>,
+        nowMin: Int,
+        closedToday: Boolean,
+        closedYesterday: Boolean,
+    ): Boolean? {
         // 어젯밤 시작해 자정을 넘긴 영업("금 18:00~02:00" 의 토요일 새벽)은 어제 요일·휴무 기준으로 본다.
         // 오늘이 휴무여도 어젯밤 영업의 연장이면 영업중이다.
         // 어제 요일에 "금 휴진" 같은 휴무 표기가 붙어 있으면 어젯밤 영업 자체가 없었다(오늘 판정과 같은 기준).
-        val yesterdays = segments.filter { segmentAppliesToDay(it.raw, yesterday) }
-        if (rules.none { it.closesOn(date.minusDays(1)) } && yesterdays.none { it.isClosedMarker }) {
+        if (!closedYesterday && yesterdays.none { it.isClosedMarker }) {
             val spill = yesterdays
                 .flatMap { it.openRanges }
                 .any { (open, close) -> nowMin < spillMinutes(open, close) }
@@ -234,7 +354,6 @@ object OpeningHours {
         }
         if (closedToday) return false
 
-        val todays = segments.filter { segmentAppliesToDay(it.raw, today) }
         if (todays.any { it.isClosedMarker }) return false
         // 브레이크/휴게 구간이 영업 구간과 겹치므로 먼저 확인한다.
         if (todays.any { s -> s.breakRanges.any { inTimeRange(nowMin, it.first, it.second) } }) {
@@ -282,6 +401,18 @@ object OpeningHours {
     // "일요일" 또는 구분자로 둘러싸인 한 글자 요일("매주 토, 일"). "1월1일"·"공휴일"의 월/일은 제외된다.
     private val CLOSED_DAY = Regex("""([월화수목금토일])요일|(?<![^\s,/·(])([월화수목금토일])(?![^\s,/·)])""")
 
+    // "매주 토~일", "월요일~수요일" — 요일 범위. 풀어서 "토, 일" 로 읽는다. "12월~2월"의 월은 숫자가 붙어 제외된다.
+    private val CLOSED_DAY_RANGE = Regex(
+        """(?<![^\s,/·(])([월화수목금토일])(?:요일)?\s*[~\-]\s*([월화수목금토일])(?:요일)?(?![^\s,/·)])"""
+    )
+
+    private fun expandDayRanges(closedDays: String): String = CLOSED_DAY_RANGE.replace(closedDays) { m ->
+        val from = WD.indexOf(m.groupValues[1][0])
+        val to = WD.indexOf(m.groupValues[2][0])
+        val days = if (from <= to) (from..to) else (from..6) + (0..to)
+        days.joinToString(", ") { WD[it].toString() }
+    }
+
     // "2, 4째주"·"1째주, 3째주"·"2, 4번째" 의 한 자리 숫자 ("매월 10일, 4째주" 의 10 은 날짜라 제외)
     private val ORDINAL_DIGIT = Regex("""(?<!\d)([1-5])(?!\d)(?=[\d\s,·째주번]*(?:째|번째))""")
     private val ORDINAL_WORD = Regex("""(첫|둘|셋|넷|다섯)\s*(?:째|번째)""")
@@ -294,8 +425,9 @@ object OpeningHours {
      * "격주 일, 월"·"매주 토, 일" 처럼 구분자만 사이에 둔 요일은 앞 요일의 방식을 이어받는다.
      * 요일 뒤에 "(넷째주 제외)"·"변동" 이 붙으면 판단하지 않는다.
      */
-    private fun closedRules(closedDays: String?): List<ClosedRule> {
-        if (closedDays.isNullOrBlank() || closedDays.contains("무휴")) return emptyList()
+    private fun closedRules(original: String?): List<ClosedRule> {
+        if (original.isNullOrBlank() || original.contains("무휴")) return emptyList()
+        val closedDays = expandDayRanges(original)
         val rules = mutableListOf<ClosedRule>()
         var prevEnd = 0
         var prev: ClosedRule? = null
