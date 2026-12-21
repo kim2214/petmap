@@ -115,6 +115,7 @@ class FakePlaceRepository : PlaceRepository {
         lastCategories = categories
         lastPetFilters = petFilters
         lastClusterCellsLimit = limit
+        lastBoundsCenter = centerLat to centerLng
         // 소수 1자리 그리드로 묶어 셀별 개수 집계(테스트용 근사)
         return dataset.filterBy("", categories, petFilters, myPetKg)
             .groupBy { Math.round(it.lat * 10) / 10.0 to Math.round(it.lng * 10) / 10.0 }

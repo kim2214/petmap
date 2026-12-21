@@ -187,10 +187,13 @@ class MapViewModel @Inject constructor(
         }
     }
 
-    // 현재 카메라 위치
-    private var lastCenterLat = Constants.DEFAULT_LAT
-    private var lastCenterLng = Constants.DEFAULT_LNG
-    private var lastZoom = Constants.DEFAULT_ZOOM
+    // 현재 카메라 위치. 프로세스 재생성 뒤에는 저장해 둔 마지막 위치에서 시작한다 — 화면은 카메라를 Saver 로
+    // 복원하지만 그 위치가 여기 전달되는 것은 디바운스(180ms) 뒤라, DB 가 이미 준비된 재생성에서는 첫 조회가 그보다
+    // 먼저 기본 위치(서울)로 나갔다. 복원된 줌이 같은 반경 버킷이면 재조회도 없어 빈 지도 + "다시 검색"만 남았다.
+    private val savedCamera: DoubleArray? = savedStateHandle.get<DoubleArray>(KEY_CAMERA)?.takeIf { it.size == 3 }
+    private var lastCenterLat = savedCamera?.get(0) ?: Constants.DEFAULT_LAT
+    private var lastCenterLng = savedCamera?.get(1) ?: Constants.DEFAULT_LNG
+    private var lastZoom = savedCamera?.get(2) ?: Constants.DEFAULT_ZOOM
     // 데이터를 마지막으로 조회한 위치
     private var loadedCenterLat = Constants.DEFAULT_LAT
     private var loadedCenterLng = Constants.DEFAULT_LNG
@@ -492,10 +495,16 @@ class MapViewModel @Inject constructor(
         if (_uiState.value.seedFailed) seed()
     }
 
-    fun onCameraMove(centerLat: Double, centerLng: Double, zoom: Double) {
+    /** 카메라 위치를 기억한다(프로세스 사망 대비 저장 포함) */
+    private fun rememberCamera(centerLat: Double, centerLng: Double, zoom: Double) {
         lastCenterLat = centerLat
         lastCenterLng = centerLng
         lastZoom = zoom
+        savedStateHandle[KEY_CAMERA] = doubleArrayOf(centerLat, centerLng, zoom)
+    }
+
+    fun onCameraMove(centerLat: Double, centerLng: Double, zoom: Double) {
+        rememberCamera(centerLat, centerLng, zoom)
         if (_uiState.value.isSeeding || _uiState.value.seedFailed) return
 
         // 줌 버킷이 바뀌면 조회 반경과 집계 격자 크기가 달라져, 지금 표시 중인 개수 자체가 의미를
@@ -591,9 +600,7 @@ class MapViewModel @Inject constructor(
 
     /** "이 지역에서 다시 검색" — 현재 카메라 위치 기준으로 데이터 재조회 */
     fun researchHere(centerLat: Double, centerLng: Double, zoom: Double) {
-        lastCenterLat = centerLat
-        lastCenterLng = centerLng
-        lastZoom = zoom
+        rememberCamera(centerLat, centerLng, zoom)
         fetch()
     }
 
@@ -804,6 +811,7 @@ class MapViewModel @Inject constructor(
         private const val KEY_PET_FILTERS = "map_pet_filters"
         private const val KEY_OPEN_NOW = "map_open_now"
         private const val KEY_INITIAL_LOCATION_HANDLED = "map_initial_location_handled"
+        private const val KEY_CAMERA = "map_camera" // [lat, lng, zoom]
 
         /**
          * 이 줌 미만에선 개별 로우 대신 SQL 그리드 집계로 개요를 그린다.

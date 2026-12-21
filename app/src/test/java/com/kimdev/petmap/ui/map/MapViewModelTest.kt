@@ -784,4 +784,53 @@ class MapViewModelTest {
         advanceUntilIdle()
         assertEquals(2, vm.uiState.value.clusters.size)
     }
+
+    // ── 프로세스 재생성 뒤 첫 조회 위치 ──
+
+    @Test
+    fun `프로세스 재생성 뒤 첫 조회는 보던 위치에서 한다 - 카메라 보고가 오기 전에도`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val busan = 35.1796 to 129.0756
+            repo.dataset = listOf(testPlace("b1", lat = busan.first, lng = busan.second))
+            val saved = SavedStateHandle()
+            val vm = viewModel(saved)
+            advanceUntilIdle()
+            // 기본 줌(12)과 같은 반경 버킷 — 자동 재조회가 없어, 첫 조회가 서울로 나가면 그대로 빈 지도가 된다
+            vm.onCameraMove(busan.first, busan.second, 12.4)
+            advanceUntilIdle()
+
+            // 같은 SavedStateHandle 로 재생성. 화면의 카메라 보고(디바운스)보다 DB 준비가 먼저 끝난다
+            repo.lastBoundsCenter = null
+            val restored = viewModel(saved)
+            advanceUntilIdle()
+            assertEquals(busan, repo.lastBoundsCenter)
+            assertFalse(restored.uiState.value.canResearch)
+
+            // 뒤늦게 온 복원 카메라 보고는 같은 위치라 "다시 검색"을 띄우지 않는다
+            restored.onCameraMove(busan.first, busan.second, 12.4)
+            advanceUntilIdle()
+            assertFalse(restored.uiState.value.canResearch)
+            assertEquals(1, restored.uiState.value.clusters.size)
+        }
+
+    @Test
+    fun `다시 검색으로 옮긴 위치도 재생성 뒤 첫 조회 위치가 된다`() = runTest(mainDispatcherRule.testDispatcher) {
+        val saved = SavedStateHandle()
+        val vm = viewModel(saved)
+        advanceUntilIdle()
+        vm.researchHere(33.4996, 126.5312, 12.0)
+        advanceUntilIdle()
+
+        repo.lastBoundsCenter = null
+        viewModel(saved)
+        advanceUntilIdle()
+        assertEquals(33.4996 to 126.5312, repo.lastBoundsCenter)
+    }
+
+    @Test
+    fun `저장된 위치가 없으면 기본 위치에서 첫 조회한다`() = runTest(mainDispatcherRule.testDispatcher) {
+        viewModel()
+        advanceUntilIdle()
+        assertEquals(Constants.DEFAULT_LAT to Constants.DEFAULT_LNG, repo.lastBoundsCenter)
+    }
 }
