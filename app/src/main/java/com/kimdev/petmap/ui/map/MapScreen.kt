@@ -256,10 +256,12 @@ fun MapScreen(
                         )
                     }
                     trackingMode = LocationTrackingMode.NoFollow
-                    cameraPositionState.animate(update, CameraAnimation.Fly)
-                    // 도착한 뷰포트로 곧바로 재조회 — 같은 줌 버킷 안의 이동은 자동 재조회되지 않기 때문
-                    val pos = cameraPositionState.position
-                    viewModel.researchHere(pos.target.latitude, pos.target.longitude, pos.zoom)
+                    // 도착한 뷰포트로 곧바로 재조회 — 같은 줌 버킷 안의 이동은 자동 재조회되지 않기 때문.
+                    // 날아가는 도중 손으로 잡아 끊겨도 그 자리에서 조회한다(ViewModel 은 이 조회를 믿고 자기 조회를 생략했다).
+                    moveCameraThen(move = { cameraPositionState.animate(update, CameraAnimation.Fly) }) {
+                        val pos = cameraPositionState.position
+                        viewModel.researchHere(pos.target.latitude, pos.target.longitude, pos.zoom)
+                    }
                 }
                 is MapEvent.RegionEmpty -> scope.launch {
                     snackbarHostState.showSnackbar(resources.getString(R.string.map_region_empty_format, event.region.shortLabel))
@@ -442,7 +444,7 @@ fun MapScreen(
 
                 // 검색했지만 결과 없음. 확정된 검색어(마커 표시 중)는 결과가 지도에 있으니 제외 —
                 // 그 경우 자동완성 목록이 비어 있어도 아래 칩 + pill 을 보여준다.
-                state.searchQuery.isNotBlank() && state.searchMarkers?.query != state.searchQuery.trim() -> Surface(
+                state.showNoSearchResults -> Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(16.dp),
                     shadowElevation = 4.dp,

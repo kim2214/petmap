@@ -69,6 +69,8 @@ data class MapUiState(
     val favoriteIds: Set<String> = emptySet(),
     val searchQuery: String = "",
     val searchResults: List<Place> = emptyList(),
+    /** [searchResults] 가 답한 검색어(trim). 지금 검색어와 다르면 아직 조회 전·조회 중이라 "결과 없음"을 말할 수 없다 */
+    val searchResultsFor: String? = null,
     val recentSearches: List<String> = emptyList(),
     /** 지도를 충분히 이동/축소해 현재 표시 데이터가 오래된 상태 → "이 지역에서 다시 검색" 노출 */
     val canResearch: Boolean = false,
@@ -77,7 +79,18 @@ data class MapUiState(
      * 카메라를 움직여도 재조회하지 않고 로컬 재클러스터링만 한다. 검색어를 지우면 해제.
      */
     val searchMarkers: SearchMarkers? = null,
-)
+) {
+    /**
+     * 자동완성 자리에 "검색 결과가 없어요"를 보일지. 지금 검색어의 조회가 끝나 0건일 때만 —
+     * 글자를 치자마자(디바운스·조회 중) 띄우면 결과가 있는 검색어에도 안내가 깜빡인다.
+     * 확정된 검색어(마커 표시 중)는 결과가 지도에 있으니 제외한다.
+     */
+    val showNoSearchResults: Boolean
+        get() {
+            val q = searchQuery.trim()
+            return q.isNotEmpty() && searchResults.isEmpty() && searchResultsFor == q && searchMarkers?.query != q
+        }
+}
 
 /** 지도에 뿌린 검색 결과 요약 (칩 아래 안내 pill) */
 data class SearchMarkers(val query: String, val count: Int, val truncated: Boolean)
@@ -240,7 +253,11 @@ class MapViewModel @Inject constructor(
                     // 확정 검색(submitSearch)이 도는 중이면 자동완성을 띄우지 않는다 — 마지막 글자 직후 검색 키를
                     // 누르면 디바운스가 그 뒤에 터져, 마커 결과 위에 자동완성 목록이 다시 올라왔다
                     _uiState.update {
-                        if (it.searchQuery.trim() == q.trim() && searchJob?.isActive != true) it.copy(searchResults = results) else it
+                        if (it.searchQuery.trim() == q.trim() && searchJob?.isActive != true) {
+                            it.copy(searchResults = results, searchResultsFor = q.trim())
+                        } else {
+                            it
+                        }
                     }
                 }
         }
@@ -338,6 +355,7 @@ class MapViewModel @Inject constructor(
             it.copy(
                 searchQuery = "",
                 searchResults = emptyList(),
+                searchResultsFor = null,
                 searchMarkers = null,
                 // 진행 중이던 검색 확정을 취소했으면 그 잡이 켠 로딩도 함께 내린다
                 isLoading = if (hadPendingSearch && !hadMarkers) false else it.isLoading,
@@ -362,7 +380,8 @@ class MapViewModel @Inject constructor(
         searchJob?.cancel()
         clusterJob?.cancel()
         searchJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, searchResults = emptyList()) }
+            // 자동완성 목록을 내리되 "결과 없음"은 이 검색의 답이 올 때까지 말하지 않는다
+            _uiState.update { it.copy(isLoading = true, searchResults = emptyList(), searchResultsFor = null) }
             runCatching {
                 repository.search(
                     query,
@@ -393,15 +412,13 @@ class MapViewModel @Inject constructor(
                     } else {
                         // 최초 확정이 0건이면 마커 모드에 들어가지 않는다 — 보던 마커를 지우고 "0곳 표시 중"을
                         // 띄우는 대신 자동완성의 "검색 결과가 없어요" 안내 + NoResults 스낵바만으로 충분하다
-                        _uiState.update { it.copy(isLoading = false) }
+                        _uiState.update { it.copy(isLoading = false, searchResultsFor = query) }
                     }
                     _events.send(MapEvent.NoResults)
                     return@onSuccess
                 }
                 places = shown
-                val clusters = withContext(defaultDispatcher) { clusterPlaces(shown, lastZoom) }
-                clusteredPlaces = shown
-                clusteredZoom = lastZoom
+                val clusters = clusterAtCurrentZoom(shown)
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -647,6 +664,27 @@ class MapViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 조회 결과를 지금 줌으로 묶고, 무엇으로 묶었는지([clusteredPlaces], [clusteredZoom]) 기록한다.
+     *
+     * 묶는 동안(백그라운드) 카메라가 움직이면 [onCameraMove] 는 [lastZoom] 만 바꾸고 "조회 중"이라 재클러스터링을
+     * 건너뛴다. 계산에 쓴 줌과 기록하는 줌이 같은 값이어야 한다 — 끝난 뒤의 lastZoom 을 기록하면 옛 줌 격자로 묶은
+     * 결과가 "이미 이 줌으로 묶음"이 돼 다음 줌 변경까지 다시 묶이지 않았다. 그 사이 줌이 바뀌었으면 새 줌으로 다시 묶는다.
+     */
+    private suspend fun clusterAtCurrentZoom(shown: List<Place>): List<MapCluster> {
+        var attempt = 0
+        while (true) {
+            val zoom = lastZoom
+            val clusters = withContext(defaultDispatcher) { clusterPlaces(shown, zoom) }
+            // 핀치가 계속되면 끝없이 따라가지 않는다 — 쓴 줌을 그대로 기록하므로 다음 카메라 이동이 다시 묶는다
+            if (lastZoom == zoom || ++attempt >= MAX_RECLUSTER) {
+                clusteredPlaces = shown
+                clusteredZoom = zoom
+                return clusters
+            }
+        }
+    }
+
     /** 고줌(도시/거리) 경로: 뷰포트 내 개별 장소를 가져와 클라이언트에서 클러스터링. */
     private suspend fun fetchExact() {
         runCatching {
@@ -670,9 +708,7 @@ class MapViewModel @Inject constructor(
             }
             val shown = loaded.openNowFiltered()
             places = shown
-            val clusters = withContext(defaultDispatcher) { clusterPlaces(shown, lastZoom) }
-            clusteredPlaces = shown
-            clusteredZoom = lastZoom
+            val clusters = clusterAtCurrentZoom(shown)
             _uiState.update {
                 it.copy(isLoading = false, clusters = clusters, canResearch = false, isAggregated = false)
             }
@@ -799,6 +835,9 @@ class MapViewModel @Inject constructor(
         const val AGGREGATE_EXPAND_MAX = 30
 
         /** "지도에서 보기"로 특정 장소를 비출 때의 줌. */
+        /** 묶는 사이 줌이 바뀌어 다시 묶는 횟수 상한 ([clusterAtCurrentZoom]) */
+        private const val MAX_RECLUSTER = 3
+
         const val FOCUS_ZOOM = 16.0
 
         /**

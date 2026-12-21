@@ -687,4 +687,101 @@ class MapViewModelTest {
 
             assertTrue(viewModel(saved).uiState.value.openNowOnly)
         }
+
+    // ── 자동완성 "결과 없음" 안내 ──
+
+    @Test
+    fun `자동완성 결과 없음 안내는 그 검색어의 조회가 끝난 뒤에만 보인다`() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.dataset = listOf(testPlace("cafe1", name = "행복카페"))
+        val vm = viewModel()
+        advanceUntilIdle()
+
+        vm.onSearchQueryChange("카")
+        runCurrent()
+        assertFalse("디바운스 중에는 결과가 없다고 말하지 않는다", vm.uiState.value.showNoSearchResults)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.showNoSearchResults)
+        assertEquals(listOf("cafe1"), vm.uiState.value.searchResults.map { it.id })
+
+        vm.onSearchQueryChange("병원")
+        runCurrent()
+        assertFalse("앞 검색어의 답으로 새 검색어를 판단하지 않는다", vm.uiState.value.showNoSearchResults)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.showNoSearchResults)
+
+        // 0건이던 검색어에 글자를 더 치면 다시 조회가 끝날 때까지 안내를 내린다
+        vm.onSearchQueryChange("병원카")
+        runCurrent()
+        assertFalse(vm.uiState.value.showNoSearchResults)
+    }
+
+    @Test
+    fun `검색 확정 중에는 결과 없음 안내가 뜨지 않고 0건으로 끝나면 뜬다`() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.dataset = listOf(testPlace("cafe1", name = "행복카페"))
+        val vm = viewModel()
+        advanceUntilIdle()
+        vm.onSearchQueryChange("카페")
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.searchResults.isNotEmpty())
+
+        // 확정: 자동완성 목록은 내려가지만 답이 오기 전이라 "결과 없음"은 아니다
+        repo.searchGate = CompletableDeferred()
+        vm.submitSearch("카페")
+        runCurrent()
+        assertTrue(vm.uiState.value.searchResults.isEmpty())
+        assertFalse(vm.uiState.value.showNoSearchResults)
+        repo.searchGate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("카페", vm.uiState.value.searchMarkers?.query)
+        assertFalse(vm.uiState.value.showNoSearchResults)
+
+        // 자동완성이 돌기 전에 검색 키를 눌러 0건으로 끝난 경우 — 안내가 떠야 한다
+        vm.clearSearch()
+        advanceUntilIdle()
+        repo.searchGate = null
+        vm.onSearchQueryChange("없는곳")
+        vm.submitSearch("없는곳")
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.searchMarkers)
+        assertTrue(vm.uiState.value.showNoSearchResults)
+    }
+
+    // ── 클러스터링 줌 기록 ──
+
+    /** 블록 하나를 실행한 직후(결과가 호출부로 돌아가기 전) [afterBlock] 을 한 번 부르는 디스패처 */
+    private class HookedDispatcher(private val delegate: kotlinx.coroutines.CoroutineDispatcher) :
+        kotlinx.coroutines.CoroutineDispatcher() {
+        var afterBlock: (() -> Unit)? = null
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+            delegate.dispatch(context) {
+                block.run()
+                afterBlock?.also { afterBlock = null }?.invoke()
+            }
+        }
+    }
+
+    @Test
+    fun `묶는 사이 줌이 바뀌면 새 줌으로 다시 묶는다`() = runTest(mainDispatcherRule.testDispatcher) {
+        val lat = Constants.DEFAULT_LAT
+        val lng = Constants.DEFAULT_LNG
+        // 줌 13.2 격자에서는 한 덩어리, 14.8 격자에서는 둘로 갈리는 두 장소 (둘 다 반경 4km 버킷)
+        val pair = (1..200).map { i -> listOf(testPlace("a", lat = lat, lng = lng), testPlace("b", lat = lat + i * 0.0005, lng = lng)) }
+            .first { clusterPlaces(it, 13.2).size == 1 && clusterPlaces(it, 14.8).size == 2 }
+        repo.dataset = pair
+        val background = HookedDispatcher(mainDispatcherRule.testDispatcher)
+        val vm = MapViewModel(repo, FakeRecentSearchStore(), petProfileStore, locationProvider, background, SavedStateHandle())
+        advanceUntilIdle()
+
+        // 줌 버킷이 바뀌어 재조회 → 13.2 로 묶은 직후, 결과를 올리기 전에 같은 버킷 안에서 14.8 로 확대
+        background.afterBlock = { vm.onCameraMove(lat, lng, 14.8) }
+        vm.onCameraMove(lat, lng, 13.2)
+        advanceUntilIdle()
+        assertNull("훅이 돌지 않았다", background.afterBlock)
+
+        // 화면은 14.8 인데 13.2 격자의 한 덩어리가 남아 있으면 안 된다
+        assertEquals(2, vm.uiState.value.clusters.size)
+        vm.onCameraMove(lat, lng, 14.8)
+        advanceUntilIdle()
+        assertEquals(2, vm.uiState.value.clusters.size)
+    }
 }
