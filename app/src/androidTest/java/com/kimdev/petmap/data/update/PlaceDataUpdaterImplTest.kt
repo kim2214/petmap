@@ -52,6 +52,9 @@ class PlaceDataUpdaterImplTest {
     private lateinit var mirrorFile: File
     private lateinit var identityHash: String
     private lateinit var assetDate: LocalDate
+
+    /** 에셋의 판 번호(없으면 0). 같은 날 다시 빌드한 에셋은 1 이상이다 — 테스트는 이 값에 기대지 않고 상대값으로 게시한다 */
+    private var assetRevision = 0
     private var assetCount = 0L
 
     @Before
@@ -73,6 +76,7 @@ class PlaceDataUpdaterImplTest {
         identityHash = live.query("SELECT identity_hash FROM room_master_table").use { it.moveToFirst(); it.getString(0) }
         assetCount = live.query("SELECT COUNT(*) FROM places").use { it.moveToFirst(); it.getLong(0) }
         assetDate = runBlocking { LocalDate.parse(db.metaDao().get(MetaEntity.KEY_DATA_DATE)) }
+        assetRevision = runBlocking { db.metaDao().get(MetaEntity.KEY_DATA_REVISION)?.toIntOrNull() ?: 0 }
     }
 
     @After
@@ -148,31 +152,32 @@ class PlaceDataUpdaterImplTest {
 
     @Test
     fun sameDateHigherRevision_isDownloaded_thenUpToDate() = runBlocking {
-        // 에셋에는 판 번호가 없다(0) → 같은 날짜의 1판을 받는다
-        publish(assetDate, revision = 1) { src -> rename(src, RENAMED) }
+        // 같은 날짜의 다음 판을 받는다
+        val next = assetRevision + 1
+        publish(assetDate, revision = next) { src -> rename(src, RENAMED) }
         assertEquals(DataUpdateResult.Updated(assetDate, assetCount.toInt()), updater.update())
-        assertEquals("1", db.metaDao().get(MetaEntity.KEY_DATA_REVISION))
+        assertEquals(next.toString(), db.metaDao().get(MetaEntity.KEY_DATA_REVISION))
         assertEquals(listOf(RENAMED), search(RENAMED))
         // 같은 판은 다시 받지 않는다
         assertEquals(DataUpdateResult.UpToDate, updater.update())
 
-        // 같은 날 한 번 더 고친 2판
-        publish(assetDate, revision = 2) { src -> rename(src, RENAMED_AGAIN) }
+        // 같은 날 한 번 더 고친 판
+        publish(assetDate, revision = next + 1) { src -> rename(src, RENAMED_AGAIN) }
         assertEquals(DataUpdateResult.Updated(assetDate, assetCount.toInt()), updater.update())
-        assertEquals("2", db.metaDao().get(MetaEntity.KEY_DATA_REVISION))
+        assertEquals((next + 1).toString(), db.metaDao().get(MetaEntity.KEY_DATA_REVISION))
         assertEquals(assetDate.toString(), db.metaDao().get(MetaEntity.KEY_DATA_DATE))
         assertEquals(listOf(RENAMED_AGAIN), search(RENAMED_AGAIN))
 
-        // 1판으로 되돌아가지 않는다
-        publish(assetDate, revision = 1) {}
+        // 앞 판으로 되돌아가지 않는다
+        publish(assetDate, revision = next) {}
         assertEquals(DataUpdateResult.UpToDate, updater.update())
         assertEquals(listOf(RENAMED_AGAIN), search(RENAMED_AGAIN))
     }
 
     @Test
     fun revisionMismatch_failsAndKeepsData() = runBlocking {
-        // 매니페스트는 2판이라는데 DB 안은 1판 → 받으면 매일 다시 받게 되므로 거부
-        publish(assetDate, revision = 1, manifest = { it.copy(revision = 2) }) {}
+        // 매니페스트가 말하는 판과 DB 안의 판이 다르다 → 받으면 매일 다시 받게 되므로 거부
+        publish(assetDate, revision = assetRevision + 1, manifest = { it.copy(revision = assetRevision + 2) }) {}
         assertFailedAndUnchanged()
     }
 
@@ -373,6 +378,9 @@ class PlaceDataUpdaterImplTest {
                     "INSERT OR REPLACE INTO meta (`key`, `value`) VALUES (?, ?)",
                     arrayOf(MetaEntity.KEY_DATA_REVISION, revision.toString()),
                 )
+            } else {
+                // 판 번호 없는 게시본(매니페스트에도 필드가 없다). 에셋이 물려준 판 번호를 남기면 매니페스트(0)와 어긋난다.
+                src.execSQL("DELETE FROM meta WHERE `key` = ?", arrayOf(MetaEntity.KEY_DATA_REVISION))
             }
             edit(src)
         }
