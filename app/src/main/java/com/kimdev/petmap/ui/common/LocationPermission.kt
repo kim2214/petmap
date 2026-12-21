@@ -25,8 +25,8 @@ import com.kimdev.petmap.ui.components.LocationSettingsDialog
 /**
  * 위치 권한 요청 상태머신 (지도·목록 공용).
  *
- * 두 화면이 각자 들고 있던 동일한 분기 — "허용됨 / 설명 가능하거나 아직 안 물었으면 시스템 요청 /
- * 영구 거부면 설정 안내 다이얼로그" — 와 그에 딸린 상태(한 번 물었는지, 다이얼로그 표시)를 한 곳에 모은다.
+ * 두 화면이 각자 들고 있던 동일한 분기 — "허용됨 / 시스템에 요청 / 영구 거부면 설정 안내 다이얼로그" — 와 그에 딸린
+ * 상태(한 번 물었는지, 다이얼로그 표시)를 한 곳에 모은다.
  * 다이얼로그는 [rememberLocationPermission] 이 직접 그리므로 화면은 [request] 만 호출하면 된다.
  */
 @OptIn(ExperimentalPermissionsApi::class)
@@ -45,24 +45,39 @@ class LocationPermissionController internal constructor(
     val granted: Boolean get() = permissions.permissions.any { it.status.isGranted }
 
     /**
+     * 진행 중인 [request] 가 "영구 거부일 수도 있는" 상태에서 나갔는지. 그 요청이 거부로 끝나고 그때도 설명 불가면
+     * 시스템이 창 없이 곧바로 거부한 것(영구 거부)으로 보고 설정 안내를 띄운다([onResult]).
+     */
+    private var mayBePermanentlyDenied = false
+
+    /**
      * 사용자가 위치 기능을 명시적으로 눌렀을 때. 이미 허용됐으면 아무것도 하지 않는다
      * (호출 측이 granted 를 먼저 보고 기능을 실행한다).
      *
-     * @return 시스템 권한 다이얼로그를 띄웠으면 true. 영구 거부로 설정 안내 다이얼로그를 띄운 경우엔 false —
-     *   그때는 결과 콜백(onResult)이 오지 않으므로, "허용되면 이어서 할 일"을 걸어 두면 안 된다
-     *   (나중에 시스템 설정에서 권한을 켜고 돌아왔을 때 엉뚱한 시점에 실행된다).
+     * 허용이 아니면 **항상 시스템에 요청한다.** "물은 적 있고 설명 불가"만으로는 영구 거부인지 알 수 없다 —
+     * "이번만 허용"이 만료된 뒤나 사용자가 시스템 설정에서 "항상 확인"으로 되돌린 뒤에도 같은 모습인데, 그때는
+     * 시스템 창이 다시 뜬다. 미리 영구 거부로 단정해 설정 안내만 보여 주면 그 사용자는 앱 안에서 허용할 길이 없다.
+     * 진짜 영구 거부면 시스템이 창 없이 곧바로 거부 결과를 돌려주고, 그때 설정 안내를 띄운다([onResult]).
+     *
+     * @return 시스템에 요청했으면 true — 결과 콜백(onResult)이 반드시 온다(영구 거부면 곧바로 거부로).
+     *   이미 허용돼 요청하지 않았으면 false.
      */
-    fun request(): Boolean = when {
-        granted -> false
-        permissions.shouldShowRationale || !requestedOnce() -> {
-            markRequested()
-            permissions.launchMultiplePermissionRequest()
-            true
-        }
-        else -> {
-            showSettingsDialog() // 영구 거부 → 설정 안내
-            false
-        }
+    fun request(): Boolean {
+        if (granted) return false
+        mayBePermanentlyDenied = requestedOnce() && !permissions.shouldShowRationale
+        markRequested()
+        permissions.launchMultiplePermissionRequest()
+        return true
+    }
+
+    /**
+     * 시스템 권한 요청의 결과. [request] 가 영구 거부일 수 있는 상태에서 나갔고, 거부로 끝난 지금도 설명 불가면
+     * 설정 안내를 띄운다. 방금 창에서 직접 거부한 경우(첫 거부는 설명 가능으로 바뀐다)나 첫 요청에는 띄우지 않는다.
+     */
+    internal fun onResult(granted: Boolean) {
+        val suspected = mayBePermanentlyDenied
+        mayBePermanentlyDenied = false
+        if (!granted && suspected && !permissions.shouldShowRationale) showSettingsDialog()
     }
 
     /**
@@ -101,9 +116,15 @@ fun rememberLocationPermission(
     // 백스택에 남아 있던 지도가 모르고 돌아왔을 때 또 묻는다. prefs 는 메모리에 올라 있어 읽기가 싸다.
     val prefs = remember(context) { context.getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    // 결과 콜백이 컨트롤러보다 먼저 만들어져야 해서, 콜백은 이 칸을 거쳐 지금 컨트롤러를 부른다
+    val controllerRef = remember { ControllerRef() }
     val permissions = rememberMultiplePermissionsState(
         listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
-    ) { results -> onResult(results.values.any { it }) }
+    ) { results ->
+        val granted = results.values.any { it }
+        controllerRef.value?.onResult(granted) // 영구 거부면 설정 안내
+        onResult(granted)
+    }
 
     if (showSettingsDialog) {
         LocationSettingsDialog(
@@ -120,7 +141,11 @@ fun rememberLocationPermission(
             markRequested = { prefs.edit { putBoolean(KEY_ASKED_ONCE, true) } },
             showSettingsDialog = { showSettingsDialog = true },
         )
-    }
+    }.also { controllerRef.value = it }
+}
+
+private class ControllerRef {
+    var value: LocationPermissionController? = null
 }
 
 /**

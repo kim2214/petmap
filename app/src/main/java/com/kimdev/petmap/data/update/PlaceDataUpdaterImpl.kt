@@ -29,6 +29,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -66,6 +67,10 @@ class PlaceDataUpdaterImpl @Inject constructor(
     @VisibleForTesting
     internal var beforeCopyRow: ((table: String, row: Long) -> Unit)? = null
 
+    /** 테스트 전용: 교체 트랜잭션이 커밋된 직후(정리·재연결 전)에 불린다 — 커밋 직후 취소를 재현하는 데 쓴다. */
+    @VisibleForTesting
+    internal var afterReplace: (() -> Unit)? = null
+
     /**
      * 취소(WorkManager 가 Wi-Fi 끊김 등으로 작업을 멈추거나 설정 화면을 벗어남)되면 스레드를 인터럽트한다.
      * 다운로드·해제·검증·복사 루프가 버퍼마다 인터럽트를 확인해 곧바로 멈추고, 교체 트랜잭션 도중이면 롤백된다.
@@ -73,24 +78,28 @@ class PlaceDataUpdaterImpl @Inject constructor(
      */
     override suspend fun update(): DataUpdateResult = mutex.withLock {
         val workDir = File(context.cacheDir, WORK_DIR)
+        val replaced = AtomicBoolean(false)
         try {
-            runInterruptible(ioDispatcher) { runUpdate(workDir) }.also { result ->
-                // 새 데이터에서 id 가 바뀐 장소의 즐겨찾기를 다시 잇는다(교체 자체는 끝났으니 실패해도 갱신은 성공)
-                if (result is DataUpdateResult.Updated) {
-                    runCatching { placeRepository.relinkOrphanFavorites() }
-                        .onFailure { Log.w(TAG, "갱신 후 즐겨찾기 재연결 실패", it) }
-                }
-            }
+            runInterruptible(ioDispatcher) { runUpdate(workDir) { replaced.set(true) } }
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive() // 취소는 실패로 바꾸지 않고 그대로 전파한다
             Log.w(TAG, "데이터 갱신 실패", e)
             DataUpdateResult.Failed(e)
         } finally {
-            withContext(NonCancellable + ioDispatcher) { workDir.deleteRecursively() }
+            withContext(NonCancellable) {
+                // 새 데이터에서 id 가 바뀐 장소의 즐겨찾기를 다시 잇는다(교체 자체는 끝났으니 실패해도 갱신은 성공).
+                // 교체가 커밋됐으면 결과와 무관하게 한다 — 커밋 직후 취소되면 update 는 취소로 끝나지만 데이터는
+                // 이미 새것이라, 여기서 건너뛰면 다음 앱 시작(ensureSeeded)까지 그 즐겨찾기가 "빠진 장소"로 보인다.
+                if (replaced.get()) {
+                    runCatching { placeRepository.relinkOrphanFavorites() }
+                        .onFailure { Log.w(TAG, "갱신 후 즐겨찾기 재연결 실패", it) }
+                }
+                withContext(ioDispatcher) { workDir.deleteRecursively() }
+            }
         }
     }
 
-    private fun runUpdate(workDir: File): DataUpdateResult {
+    private fun runUpdate(workDir: File, onReplaced: () -> Unit): DataUpdateResult {
         // 백그라운드 작업이 콜드 프로세스에서 먼저 돌면 이 직접 접근이 DB 의 첫 open 이다 → 구버전 즐겨찾기 보존 먼저
         database.prepareForOpen()
         val live = database.openHelper.writableDatabase
@@ -131,6 +140,8 @@ class PlaceDataUpdaterImpl @Inject constructor(
             validate(src, manifest, identityHash, currentCount)
             replaceData(src)
         }
+        onReplaced()
+        afterReplace?.invoke()
         placeRepository.onDataReplaced()
         compactAfterReplace()
         Log.i(TAG, "데이터 갱신 완료: ${manifest.dataDate}, ${manifest.placeCount}곳")

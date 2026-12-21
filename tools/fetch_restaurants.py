@@ -24,6 +24,7 @@
 카테고리3: 일반음식점 → 식당, 휴게음식점 → 카페, 제과점영업 → 제과점(→ CAFE).
 """
 import csv
+import datetime
 import json
 import os
 import re
@@ -65,8 +66,23 @@ def download_excel(path):
         fh.write(res.read())
 
 
+def column_index(ref):
+    """셀 참조("C5")의 열을 0부터 센 번호로. 참조가 없으면 None."""
+    m = re.match(r"([A-Z]+)\d+$", ref or "")
+    if not m:
+        return None
+    n = 0
+    for ch in m.group(1):
+        n = n * 26 + ord(ch) - ord("A") + 1
+    return n - 1
+
+
 def read_excel_rows(path):
-    """openpyxl 없이 xlsx(sheet1) 를 읽는다: 연번·업소명·업종·지역·업소주소."""
+    """openpyxl 없이 xlsx(sheet1) 를 읽는다: 연번·업소명·업종·지역·업소주소.
+
+    셀은 나온 순서가 아니라 참조(r="C5")의 열에 놓는다 — xlsx 는 빈 셀을 아예 적지 않을 수 있어, 순서대로만 담으면
+    빈 칸 뒤의 값이 왼쪽으로 밀린다(지역이 비면 주소가 지역 자리에). 끝 칸이 비어 짧아진 행도 버리지 않는다.
+    """
     z = zipfile.ZipFile(path)
     shared = []
     if "xl/sharedStrings.xml" in z.namelist():
@@ -76,28 +92,41 @@ def read_excel_rows(path):
     rows = []
     for row in re.findall(r"<row[^>]*>(.*?)</row>", sheet, re.S):
         cells = []
-        for m in re.finditer(r"<c([^>]*?)(?:/>|>(.*?)</c>)", row, re.S):
+        for m in re.finditer(r"<c\b([^>]*?)(?:/>|>(.*?)</c>)", row, re.S):
             attrs, inner = m.group(1), m.group(2) or ""
             v = re.search(r"<v>([^<]*)</v>", inner)
             t = re.search(r"<t[^>]*>([^<]*)</t>", inner)
             if 't="s"' in attrs and v:
-                cells.append(shared[int(v.group(1))])
+                value = shared[int(v.group(1))]
             elif t:
-                cells.append(unescape(t.group(1)))
+                value = unescape(t.group(1))
             else:
-                cells.append(v.group(1) if v else "")
+                value = v.group(1) if v else ""
+            ref = re.search(r'\br="([^"]*)"', attrs)
+            col = column_index(ref.group(1)) if ref else None
+            if col is None or col < len(cells):
+                col = len(cells)  # 참조가 없거나 이상하면 나온 순서대로
+            cells.extend([""] * (col - len(cells)))
+            cells.append(value)
         rows.append(cells)
+    if not rows:
+        raise SystemExit("오류: 엑셀에 행이 없음")
     header = rows[0]
-    idx = {h: i for i, h in enumerate(header)}
+    idx = {h: i for i, h in enumerate(header) if h}
     for need in ("업소명", "업종", "업소주소"):
         if need not in idx:
             raise SystemExit(f"오류: 엑셀 헤더에 '{need}' 없음: {header}")
+
+    def cell(r, name):
+        i = idx.get(name)
+        return r[i].strip() if i is not None and i < len(r) else ""
+
     out = []
     for r in rows[1:]:
-        if len(r) <= max(idx.values()):
-            continue
-        out.append({"name": r[idx["업소명"]].strip(), "type": r[idx["업종"]].strip(),
-                    "region": r[idx.get("지역", 0)].strip(), "addr": r[idx["업소주소"]].strip()})
+        if not cell(r, "업소명") and not cell(r, "업소주소"):
+            continue  # 빈 행
+        out.append({"name": cell(r, "업소명"), "type": cell(r, "업종"),
+                    "region": cell(r, "지역"), "addr": cell(r, "업소주소")})
     return out
 
 
@@ -164,7 +193,7 @@ class Geocoder:
         """(lat, lng, roadAddress, lotAddress), 결과 없음이면 None, 일시 오류로 판단 못 했으면 TRANSIENT.
 
         429/5xx·네트워크 오류는 잠시 쉬고 한 번 재시도한다. 그래도 실패한 제공자가 있고 아무 데서도 좌표를
-        못 얻었으면 TRANSIENT — 호출 측은 캐시에 남기지 않아 다음 실행에서 다시 묻는다(None 은 "없음"으로 영구 캐시).
+        못 얻었으면 TRANSIENT — 호출 측은 캐시에 남기지 않아 다음 실행에서 다시 묻는다(None 은 "없음"으로 캐시, fill_cache 참고).
         """
         transient = False
         for name, fn in self.providers:
@@ -204,29 +233,66 @@ def load_cache(path):
 
 RETRY_PAUSE_SECONDS = 20.0   # 일시 오류가 남았을 때 한 번 더 묻기 전에 쉬는 시간
 ALLOW_TRANSIENT = "--allow-transient"
+MISS_DATES_KEY = "__miss_dates__"   # 캐시 안의 예약 키: {주소: "결과 없음"을 마지막으로 확인한 날짜}
+MISS_RETRY_DAYS = 30                # "결과 없음"은 이만큼 지나면 다시 묻는다
 
 
-def fill_cache(queries, cache, cache_path, geocoder=None, pause=RETRY_PAUSE_SECONDS):
+def fill_cache(queries, cache, cache_path, geocoder=None, pause=RETRY_PAUSE_SECONDS, today=None):
     """queries 중 캐시에 없는 주소만 지오코딩해 cache 를 채우고 저장한다. 끝내 일시 오류로 남은 주소 목록을 돌려준다.
 
-    결과 없음은 None 으로 캐시해 다시 묻지 않고, 일시 오류(TRANSIENT)는 캐시하지 않아 다음 실행에서 재시도한다.
+    결과 없음은 None 으로 캐시해 당분간 다시 묻지 않고, 일시 오류(TRANSIENT)는 캐시하지 않아 다음 실행에서 재시도한다.
     일시 오류가 남으면 잠시 쉬고 그 주소만 한 번 더 묻는다. 그래도 남은 주소는 "좌표 없음"이 아니라 "아직 모름"이다
     — 호출 측은 이 장소들을 조용히 빼지 말고 멈춰야 한다(transient_stop).
+
+    "결과 없음"은 영구가 아니다: 새로 생긴 도로명주소는 지오코더가 나중에야 알게 되므로, 확인한 날짜를
+    cache[MISS_DATES_KEY] 에 적어 두고 MISS_RETRY_DAYS 가 지나면 다시 묻는다(날짜가 없는 옛 항목은 오늘부터 센다).
+    다시 물었는데 일시 오류면 "없음"을 그대로 둔다(돌려주는 목록에 넣지 않는다). 새로 물을 주소 없이 재확인만
+    남았는데 지오코딩 키가 없으면 조용히 건너뛴다.
     fetch_hospitals.py(좌표 없는 인허가 건)도 같은 캐시 파일을 함께 쓴다.
     """
-    pending = list(dict.fromkeys(q for q in queries if q and q not in cache))
+    today = today or datetime.date.today()
+    misses = cache.setdefault(MISS_DATES_KEY, {})
+    stamped = False
+
+    def due(q):
+        nonlocal stamped
+        seen = misses.get(q)
+        if seen is None:
+            misses[q] = today.isoformat()
+            stamped = True
+            return False
+        try:
+            return (today - datetime.date.fromisoformat(seen)).days >= MISS_RETRY_DAYS
+        except (TypeError, ValueError):
+            return True
+
+    wanted = list(dict.fromkeys(q for q in queries if q and q != MISS_DATES_KEY))
+    new = [q for q in wanted if q not in cache]
+    retry = [q for q in wanted if q in cache and cache[q] is None and due(q)]
+    if retry and not new and geocoder is None and not has_geocoding_key():
+        retry = []
+    pending = new + retry
     if not pending:
+        if stamped:
+            save_cache(cache, cache_path)
         return []
+    retrying = set(retry)
     geocoder = geocoder or Geocoder(read_props())
-    print(f"  지오코딩 {len(pending)}건 ({'+'.join(n for n, _ in geocoder.providers)}) …")
+    print(f"  지오코딩 {len(pending)}건 ({'+'.join(n for n, _ in geocoder.providers)}"
+          + (f", 그중 '결과 없음' 재확인 {len(retry)}건" if retry else "") + ") …")
     for round_no in range(2):
         failed = []
         for i, q in enumerate(pending, 1):
             hit = geocoder.geocode(q)
             if hit is TRANSIENT:
-                failed.append(q)
+                if q not in retrying:
+                    failed.append(q)
+            elif hit:
+                cache[q] = list(hit)
+                misses.pop(q, None)
             else:
-                cache[q] = list(hit) if hit else None
+                cache[q] = None
+                misses[q] = today.isoformat()
             if i % 100 == 0 or i == len(pending):
                 save_cache(cache, cache_path)
                 print(f"    {i}/{len(pending)}")

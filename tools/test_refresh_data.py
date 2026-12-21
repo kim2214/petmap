@@ -4,12 +4,15 @@ import csv
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 import build_db as b  # noqa: E402
+import fetch_pharmacy_hours as ph  # noqa: E402
 import refresh_data as r  # noqa: E402
 
 
@@ -278,6 +281,263 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(self.read(self.asset), "old")
             self.assertEqual(self.read(self.new), "new")
             self.assertFalse(os.path.exists(self.backup))
+
+
+class MainTest(unittest.TestCase):
+    """main() 의 흐름: 하위 스크립트(run)는 가짜로 바꾸고, 어떤 순서·인자로 부르고 에셋을 언제 건드리는지 본다."""
+
+    OLD = [("a", "CAFE", None, None), ("b", "CAFE", None, None)]
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.cwd = os.getcwd()
+        os.chdir(self.dir.name)
+        os.makedirs(os.path.dirname(r.ASSET))
+        os.makedirs(r.DATA)
+        make_db(r.ASSET, self.OLD, data_date="2026-12-01")
+        for name in r.PRIMARY:  # 기본 데이터셋은 1MB 미만이면 잘못 받은 것으로 본다
+            with open(os.path.join(r.DATA, name), "wb") as f:
+                f.truncate(1_000_000)
+        for name in ("restaurants.csv", ph.INFO_NAME):
+            open(os.path.join(r.DATA, name), "w").close()
+        self.built = self.OLD + [("c", "CAFE", None, None)]  # build_db.py 가 만들 결과
+        self.fail = None        # 이 스크립트가 불리면 CalledProcessError
+        self.calls = []
+        self.asset_at_verify = None
+        patches = [
+            mock.patch.object(r, "run", self.fake_run),
+            mock.patch.object(r.time, "strftime", lambda fmt: "2026-12-10"),
+            mock.patch.object(r.geo, "has_geocoding_key", lambda: False),
+            mock.patch.object(r.ph, "has_service_key", lambda: False),
+            mock.patch.object(r.lo, "download", self.fake_download),
+            mock.patch("builtins.print"),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        self.dir.cleanup()
+
+    def fake_run(self, *cmd):
+        self.calls.append(cmd)
+        if cmd[0] == self.fail:
+            raise subprocess.CalledProcessError(1, cmd)
+        if cmd[0] == "tools/build_db.py":
+            opts = dict(a.split("=", 1) for a in cmd if a.startswith("--"))
+            if os.path.exists(cmd[-1]):
+                os.remove(cmd[-1])  # build_db.py 도 남아 있던 출력 파일을 지우고 새로 만든다
+            make_db(cmd[-1], self.built, opts["--data-date"], opts["--data-revision"])
+        if cmd[0] == "tools/verify_db.py":
+            self.asset_at_verify = self.ids(r.ASSET)
+
+    def fake_download(self, path, dataset):
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(r.SOURCE_HEADERS)
+            w.writerows([["x"] * len(r.SOURCE_HEADERS)] * self.source_rows)
+
+    def main(self, *flags):
+        with mock.patch.object(sys, "argv", ["refresh_data.py", *flags]):
+            r.main()
+
+    def ids(self, path):
+        db = sqlite3.connect(path)
+        try:
+            return [row[0] for row in db.execute("SELECT id FROM places ORDER BY id")]
+        finally:
+            db.close()
+
+    def scripts(self):
+        return [c[0] for c in self.calls]
+
+    def call(self, script):
+        return next(c for c in self.calls if c[0] == script)
+
+    # --- 인자 ---
+
+    def test_unknown_flag_or_positional_argument_prints_usage(self):
+        for flags in (("--nope",), ("somefile",)):
+            with self.assertRaises(SystemExit) as e:
+                self.main(*flags)
+            self.assertIs(e.exception.code, r.__doc__)
+        self.assertEqual(self.calls, [])
+
+    def test_outside_repo_root_stops(self):
+        os.remove(r.ASSET)
+        with self.assertRaises(SystemExit) as e:
+            self.main("--offline")
+        self.assertIn("리포 루트", str(e.exception))
+
+    # --- 빌드·비교·교체 ---
+
+    def test_changed_data_is_verified_then_installed(self):
+        self.main("--offline")
+        self.assertEqual(self.ids(r.ASSET), ["a", "b", "c"])
+        self.assertEqual(self.asset_at_verify, ["a", "b"])  # 검증은 교체 전에, 새 빌드 경로로
+        self.assertEqual(self.call("tools/verify_db.py"), ("tools/verify_db.py", r.NEXT))
+        self.assertEqual(self.scripts()[-2:], ["tools/verify_db.py", "-m"])  # 교체 뒤 tools 단위 테스트
+        self.assertFalse(os.path.exists(r.NEXT) or os.path.exists(os.path.join(r.DATA, "petmap.prev.db")))
+        self.assertNotIn("tools/publish_db.py", self.scripts())
+
+    def test_build_gets_resolved_version_previous_asset_and_inputs_in_order(self):
+        self.main("--offline")
+        build = self.call("tools/build_db.py")
+        self.assertIn("--data-date=2026-12-10", build)
+        self.assertIn("--data-revision=1", build)
+        self.assertIn(f"--previous={r.ASSET}", build)
+        self.assertIn(f"--closed={os.path.join(r.DATA, 'closed.csv')}", build)
+        self.assertEqual(list(build[-6:]), [os.path.join(r.DATA, n) for n in (
+            *r.PRIMARY, "restaurants.csv", "hospitals.csv", "pharmacies.csv")] + [r.NEXT])
+        self.assertEqual(r.meta_version(r.ASSET), ("2026-12-10", 1))
+
+    def test_same_day_rebuild_bumps_revision_instead_of_date(self):
+        make_db(r.ASSET + ".new", self.OLD, data_date="2026-12-10", data_revision=1)
+        os.replace(r.ASSET + ".new", r.ASSET)
+        self.main("--offline")
+        self.assertEqual(r.meta_version(r.ASSET), ("2026-12-10", 2))
+
+    def test_no_change_leaves_asset_and_removes_build(self):
+        self.built = self.OLD
+        before = os.path.getmtime(r.ASSET)
+        self.main("--offline")
+        self.assertEqual(r.meta_version(r.ASSET), ("2026-12-01", 0))  # 기준일도 그대로
+        self.assertEqual(os.path.getmtime(r.ASSET), before)
+        self.assertFalse(os.path.exists(r.NEXT))
+        self.assertNotIn("tools/verify_db.py", self.scripts())
+
+    def test_dry_run_keeps_asset_and_build(self):
+        self.main("--offline", "--dry-run")
+        self.assertEqual(self.ids(r.ASSET), ["a", "b"])
+        self.assertEqual(self.ids(r.NEXT), ["a", "b", "c"])
+        self.assertNotIn("tools/verify_db.py", self.scripts())
+
+    def test_big_shrink_stops_unless_forced(self):
+        many = [(f"p{i}", "CAFE", None, None) for i in range(200)]
+        make_db(r.ASSET + ".new", many)
+        os.replace(r.ASSET + ".new", r.ASSET)
+        self.built = many[:150]
+        with self.assertRaises(SystemExit) as e:
+            self.main("--offline")
+        self.assertIn("크게 줄었다", str(e.exception))
+        self.assertEqual(len(self.ids(r.ASSET)), 200)
+        self.assertTrue(os.path.exists(r.NEXT))  # 조사할 수 있게 남긴다
+        self.main("--offline", "--force")
+        self.assertEqual(len(self.ids(r.ASSET)), 150)
+
+    def test_failed_verification_keeps_asset(self):
+        self.fail = "tools/verify_db.py"
+        with self.assertRaises(SystemExit) as e:
+            self.main("--offline")
+        self.assertIn("검증 실패", str(e.exception))
+        self.assertEqual(self.ids(r.ASSET), ["a", "b"])
+        self.assertTrue(os.path.exists(r.NEXT))
+
+    def test_failed_tests_after_replacing_restore_asset(self):
+        self.fail = "-m"
+        with self.assertRaises(SystemExit):
+            self.main("--offline")
+        self.assertEqual(self.ids(r.ASSET), ["a", "b"])
+        self.assertEqual(self.ids(r.NEXT), ["a", "b", "c"])
+
+    # --- 오프라인 / 온라인 ---
+
+    def test_offline_downloads_nothing_and_uses_cache_only(self):
+        with mock.patch.object(r.lo, "download", side_effect=AssertionError("다운로드하면 안 된다")):
+            self.main("--offline")
+        hospital_runs = [c for c in self.calls if c[0] == "tools/fetch_hospitals.py"]
+        self.assertEqual([c[1] for c in hospital_runs], [f"--dataset={d}" for d in r.lo.DATASETS])
+        self.assertTrue(all("--cache-only" in c for c in hospital_runs))
+        self.assertIn("--cache-only", self.call("tools/fetch_closures.py"))
+        self.assertEqual(self.call("tools/fetch_pharmacy_hours.py"),
+                         ("tools/fetch_pharmacy_hours.py", f"--csv={os.path.join(r.DATA, ph.INFO_NAME)}"))
+        self.assertNotIn("tools/fetch_restaurants.py", self.scripts())
+
+    def test_online_replaces_sources_and_fetches_with_keys(self):
+        self.source_rows = 10
+        with mock.patch.object(r.geo, "has_geocoding_key", lambda: True), \
+                mock.patch.object(r.ph, "has_service_key", lambda: True):
+            self.main()
+        for d in r.lo.DATASETS:
+            src = os.path.join(r.DATA, f"{d}_source.csv")
+            self.assertTrue(os.path.exists(src))
+            self.assertFalse(os.path.exists(src + ".tmp"))
+        self.assertNotIn("--cache-only", self.call("tools/fetch_hospitals.py"))
+        self.assertEqual(self.call("tools/fetch_pharmacy_hours.py"), ("tools/fetch_pharmacy_hours.py",))
+        self.assertEqual(self.call("tools/fetch_restaurants.py"), ("tools/fetch_restaurants.py",))
+        self.assertEqual(self.ids(r.ASSET), ["a", "b", "c"])
+
+    def test_truncated_source_download_stops_before_converting(self):
+        self.source_rows = 100
+        self.fake_download(os.path.join(r.DATA, "animal_hospitals_source.csv"), "animal_hospitals")
+        self.source_rows = 50
+        with self.assertRaises(SystemExit) as e:
+            self.main()
+        self.assertIn("잘린", str(e.exception))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(r.lo.read_source(os.path.join(r.DATA, "animal_hospitals_source.csv"))), 100)
+
+    def test_force_passes_allow_transient_and_accepts_truncated_source(self):
+        self.source_rows = 100
+        self.fake_download(os.path.join(r.DATA, "animal_hospitals_source.csv"), "animal_hospitals")
+        self.source_rows = 50
+        with mock.patch.object(r.geo, "has_geocoding_key", lambda: True):
+            self.main("--force")
+        self.assertIn(r.geo.ALLOW_TRANSIENT, self.call("tools/fetch_hospitals.py"))
+        self.assertIn(r.geo.ALLOW_TRANSIENT, self.call("tools/fetch_restaurants.py"))
+
+    def test_no_pharmacy_hours_source_stops_unless_forced(self):
+        os.remove(os.path.join(r.DATA, ph.INFO_NAME))
+        with self.assertRaises(SystemExit) as e:
+            self.main("--offline")
+        self.assertIn("약국 운영시간", str(e.exception))
+        self.assertNotIn("tools/build_db.py", self.scripts())
+        self.calls.clear()
+        self.main("--offline", "--force")
+        self.assertNotIn("tools/fetch_pharmacy_hours.py", self.scripts())
+        self.assertIn("tools/build_db.py", self.scripts())
+
+    def test_missing_restaurants_csv_stops(self):
+        os.remove(os.path.join(r.DATA, "restaurants.csv"))
+        with self.assertRaises(SystemExit) as e:
+            self.main("--offline")
+        self.assertIn("restaurants.csv", str(e.exception))
+        self.assertNotIn("tools/build_db.py", self.scripts())
+
+    def test_missing_primary_dataset_offline_stops(self):
+        os.remove(os.path.join(r.DATA, next(iter(r.PRIMARY))))
+        with self.assertRaises(SystemExit) as e:
+            self.main("--offline")
+        self.assertIn("--offline", str(e.exception))
+        self.assertEqual(self.calls, [])
+
+    # --- 게시 ---
+
+    def test_publish_runs_after_install_with_given_repo(self):
+        self.main("--offline", "--publish=../site")
+        self.assertEqual(self.calls[-1], ("tools/publish_db.py", "../site"))
+        self.assertEqual(self.ids(r.ASSET), ["a", "b", "c"])
+
+    def test_publish_defaults_to_sibling_checkout(self):
+        self.main("--offline", "--publish")
+        self.assertEqual(self.calls[-1], ("tools/publish_db.py", r.DEFAULT_PAGES_REPO))
+
+    def test_publish_failure_keeps_new_asset_and_says_how_to_retry(self):
+        self.fail = "tools/publish_db.py"
+        with self.assertRaises(SystemExit) as e:
+            self.main("--offline", "--publish=../site")
+        self.assertIn("python3 tools/publish_db.py ../site", str(e.exception))
+        self.assertEqual(self.ids(r.ASSET), ["a", "b", "c"])
+
+    def test_published_manifest_ahead_of_today_sets_the_date(self):
+        site = os.path.join(self.dir.name, "site")
+        d = os.path.join(site, "petmap", "data", b.ROOM_IDENTITY_HASH)
+        os.makedirs(d)
+        with open(os.path.join(d, "manifest.json"), "w") as f:
+            json.dump({"dataDate": "2026-12-10", "revision": 3}, f)
+        self.main("--offline", f"--publish={site}")
+        self.assertEqual(r.meta_version(r.ASSET), ("2026-12-10", 4))
 
 
 if __name__ == "__main__":

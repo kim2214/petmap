@@ -680,7 +680,7 @@ fun MapScreen(
             FloatingActionButton(
                 onClick = {
                     if (granted) trackingMode = LocationTrackingMode.Follow
-                    else locationPermission.request() // 시스템 요청 또는(영구 거부) 설정 안내
+                    else locationPermission.request() // 시스템 요청 → 영구 거부면 곧바로 설정 안내
                 },
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.primary,

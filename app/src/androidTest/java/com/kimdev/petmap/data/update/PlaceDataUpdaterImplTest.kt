@@ -41,6 +41,7 @@ import java.util.zip.GZIPOutputStream
  *  - 매니페스트와 내용이 다름(파일 크기·기준일·장소 수), FTS 색인 행 수 어긋남, 깨진 DB 파일 → 실패하고 기존 데이터 유지.
  *  - 다운로드 중 취소 → 곧바로 멈추고 기존 데이터 유지, 다음 갱신은 정상.
  *  - 교체 트랜잭션 도중 취소·실패 → 롤백되어 places·FTS·meta 가 모두 이전 그대로(조인 포함), 다음 갱신은 정상.
+ *  - 교체 커밋 직후 취소 → 데이터는 새것이고, id 가 바뀐 장소의 즐겨찾기도 그 자리에서 새 id 로 이어진다.
  */
 @RunWith(AndroidJUnit4::class)
 class PlaceDataUpdaterImplTest {
@@ -313,6 +314,40 @@ class PlaceDataUpdaterImplTest {
     }
 
     @Test
+    fun cancelRightAfterCommit_stillRelinksFavoritesToNewIds() = runBlocking {
+        // 새 데이터에서 첫 장소의 id 가 바뀐다 — 옛 id 로 담아 둔 즐겨찾기는 교체 뒤 "빠진 장소"가 된다
+        val live = db.openHelper.writableDatabase
+        val favorite = live.query(
+            "SELECT id, name, category, roadAddress, lat, lng FROM places ORDER BY rowid LIMIT 1",
+        ).use { c ->
+            c.moveToFirst()
+            FavoriteEntity(c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getDouble(4), c.getDouble(5), null, memo = "메모")
+        }
+        db.favoriteDao().insert(favorite)
+        publish(NEW_DATE) { src ->
+            src.execSQL("UPDATE places SET id = ? WHERE rowid = (SELECT MIN(rowid) FROM places)", arrayOf(MOVED_ID))
+        }
+        val committed = CountDownLatch(1)
+        // 교체가 커밋된 직후에 멈춰 선다 — 여기서 취소되면 update 는 취소로 끝나지만 데이터는 이미 새것이다
+        updater.afterReplace = {
+            committed.countDown()
+            while (true) Thread.sleep(50)
+        }
+        val job = launch(Dispatchers.Default) { updater.update() }
+        assertTrue("교체가 끝나지 않음", committed.await(120, TimeUnit.SECONDS))
+        job.cancel()
+        withTimeout(30_000) { job.join() }
+        updater.afterReplace = null
+
+        assertTrue(job.isCancelled)
+        assertEquals(NEW_DATE.toString(), db.metaDao().get(MetaEntity.KEY_DATA_DATE))
+        // 다음 앱 시작을 기다리지 않고 곧바로 새 id 로 이어져 있다(메모 유지)
+        assertEquals(null, db.favoriteDao().getById(favorite.id))
+        assertEquals("메모", db.favoriteDao().getById(MOVED_ID)?.memo)
+        assertTrue(File(context.cacheDir, "data_update").exists().not())
+    }
+
+    @Test
     fun failureDuringReplaceTransaction_rollsBackAndReportsFailed() = runBlocking {
         publish(NEW_DATE) {}
         val before = snapshot()
@@ -423,6 +458,7 @@ class PlaceDataUpdaterImplTest {
     private companion object {
         const val TEST_DB = "updater-test.db"
         const val RENAMED = "원격갱신테스트장소"
+        const val MOVED_ID = "updater-test-moved-id"
         const val RENAMED_AGAIN = "원격갱신둘째판장소"
         val NEW_DATE: LocalDate = LocalDate.of(2099, 1, 1)
     }
