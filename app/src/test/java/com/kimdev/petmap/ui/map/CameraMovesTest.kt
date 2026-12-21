@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -47,5 +48,13 @@ class CameraMovesTest {
         }.exceptionOrNull()
         assertTrue(thrown is IllegalStateException)
         assertEquals(false, ran)
+    }
+
+    @Test
+    fun `내 위치 버튼이 띄운 권한 요청이 허용으로 끝났을 때만 따라가기를 켠다`() {
+        assertTrue(followAfterPermissionResult(pendingFollow = true, granted = true))
+        assertFalse(followAfterPermissionResult(pendingFollow = true, granted = false)) // 거부
+        assertFalse(followAfterPermissionResult(pendingFollow = false, granted = true)) // 첫 진입 자동 요청의 결과
+        assertFalse(followAfterPermissionResult(pendingFollow = false, granted = false))
     }
 }

@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object AdsConsent {
     private const val TAG = "AdsConsent"
     private val adsInitialized = AtomicBoolean(false)
-    private val gathered = AtomicBoolean(false)
+    private val gate = ConsentGatherGate()
 
     private val _privacyOptionsRequired = MutableStateFlow(false)
     val privacyOptionsRequired: StateFlow<Boolean> = _privacyOptionsRequired.asStateFlow()
@@ -47,13 +47,23 @@ object AdsConsent {
     )
 
     /**
-     * 프로세스당 1회만 수집한다. 구성 변경(회전·테마 전환)마다 재호출하면 동의 정보 갱신
-     * 네트워크 요청이 반복되고, 폼이 필요한 지역에서는 이미 파괴된 Activity 로 폼을 띄우려 한다.
+     * 끝까지 간 수집은 프로세스당 1회다. 구성 변경(회전·테마 전환)마다 다시 하면 동의 정보 갱신 네트워크 요청이
+     * 반복되고, 폼이 필요한 지역에서는 이미 파괴된 Activity 로 폼을 띄우려 한다.
+     *
+     * 다만 수집이 끝났는데도 광고를 요청할 수 없으면(첫 실행이 오프라인이라 갱신 실패, 폼 로드 실패) 다음 호출이
+     * 다시 시도한다 — Activity 가 화면에 돌아올 때마다(onResume) 부르면 된다. 그러지 않으면 네트워크가 돌아와도
+     * 프로세스가 죽을 때까지 광고가 초기화되지 않는다(배너의 재시도는 초기화 뒤에야 돈다).
      */
     fun gather(activity: Activity) {
-        if (!gathered.compareAndSet(false, true)) return
+        if (!gate.tryStart()) return
         val appContext = activity.applicationContext
         val consentInfo = UserMessagingPlatform.getConsentInformation(activity)
+
+        fun finish() {
+            updatePrivacyOptionsFlag(consentInfo)
+            maybeInitAds(appContext, consentInfo)
+            gate.finished(usable = consentInfo.canRequestAds())
+        }
 
         consentInfo.requestConsentInfoUpdate(
             activity,
@@ -64,15 +74,13 @@ object AdsConsent {
                     if (formError != null) {
                         Log.w(TAG, "consent form error: ${formError.errorCode} ${formError.message}")
                     }
-                    updatePrivacyOptionsFlag(consentInfo)
-                    maybeInitAds(appContext, consentInfo)
+                    finish()
                 }
             },
             { requestError ->
                 // 갱신 실패해도 기존 동의 상태로 광고 가능하면 진행
                 Log.w(TAG, "consent update failed: ${requestError.errorCode} ${requestError.message}")
-                updatePrivacyOptionsFlag(consentInfo)
-                maybeInitAds(appContext, consentInfo)
+                finish()
             },
         )
 
@@ -107,5 +115,21 @@ object AdsConsent {
         )
         // Activity 가 아니라 애플리케이션 컨텍스트로 초기화(수명이 긴 SDK 가 Activity 를 잡지 않게)
         MobileAds.initialize(context) { _adsReady.value = true }
+    }
+}
+
+/**
+ * 동의 수집을 한 번에 하나만, 쓸 수 있는 결과가 나올 때까지만 돌리는 문.
+ * 진행 중이거나 이미 쓸 수 있는 결과로 끝났으면 [tryStart] 가 false. 쓸 수 없는 결과로 끝났으면 다시 열린다.
+ */
+internal class ConsentGatherGate {
+    private val closed = AtomicBoolean(false)
+
+    /** 지금 수집을 시작해도 되면 true (그리고 문을 닫는다) */
+    fun tryStart(): Boolean = closed.compareAndSet(false, true)
+
+    /** 수집이 끝났다. [usable] = 광고를 요청할 수 있는 상태가 됐는지 — 아니면 다음 [tryStart] 가 다시 시도한다 */
+    fun finished(usable: Boolean) {
+        if (!usable) closed.set(false)
     }
 }

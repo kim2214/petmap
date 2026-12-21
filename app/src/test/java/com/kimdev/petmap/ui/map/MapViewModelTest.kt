@@ -833,4 +833,71 @@ class MapViewModelTest {
         advanceUntilIdle()
         assertEquals(Constants.DEFAULT_LAT to Constants.DEFAULT_LNG, repo.lastBoundsCenter)
     }
+
+    // --- '영업 중' 결과의 시간 경과 갱신 ---
+
+    @Test
+    fun `영업중을 켜 둔 채 오래 있다 돌아오면 보던 범위를 지금 기준으로 다시 거른다`() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.dataset = listOf(
+            testPlace("evening", lat = 37.500, lng = 127.000, operatingTime = "24시간"),
+            testPlace("morning", lat = 37.501, lng = 127.001),
+        )
+        val vm = viewModel()
+        var now = 1_000_000L
+        vm.clockMs = { now }
+        advanceUntilIdle()
+        vm.researchHere(37.5, 127.0, 16.0)
+        advanceUntilIdle()
+        vm.toggleOpenNow()
+        advanceUntilIdle()
+        fun shown() = vm.uiState.value.clusters.flatMap { it.members }.map { it.id }
+        assertEquals(listOf("evening"), shown())
+
+        // 그사이 한 곳은 문을 닫고 다른 곳이 열었다(시각이 흐른 것을 데이터로 흉내 낸다)
+        repo.dataset = listOf(
+            testPlace("evening", lat = 37.500, lng = 127.000),
+            testPlace("morning", lat = 37.501, lng = 127.001, operatingTime = "24시간"),
+        )
+        // 금방 돌아오면 그대로 둔다
+        now += MapViewModel.OPEN_NOW_REFRESH_MS - 1
+        vm.refreshOpenNowIfStale()
+        advanceUntilIdle()
+        assertEquals(listOf("evening"), shown())
+
+        now += 1
+        vm.refreshOpenNowIfStale()
+        advanceUntilIdle()
+        assertEquals(listOf("morning"), shown())
+    }
+
+    @Test
+    fun `영업중이 꺼져 있거나 다시 검색 대기 중이면 복귀해도 다시 조회하지 않는다`() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.dataset = listOf(testPlace("a", lat = 37.500, lng = 127.000, operatingTime = "24시간"))
+        val vm = viewModel()
+        var now = 1_000_000L
+        vm.clockMs = { now }
+        advanceUntilIdle()
+        vm.researchHere(37.5, 127.0, 16.0)
+        advanceUntilIdle()
+
+        // 꺼져 있음
+        repo.dataset = emptyList()
+        now += 24 * 60 * 60_000L
+        vm.refreshOpenNowIfStale()
+        advanceUntilIdle()
+        assertEquals(1, vm.uiState.value.clusters.sumOf { it.count })
+
+        // 켠 뒤 멀리 옮겨 "다시 검색" 대기 — 사용자가 누를 때 새로 걸러지므로 카메라 밑의 결과를 갈아치우지 않는다
+        repo.dataset = listOf(testPlace("a", lat = 37.500, lng = 127.000, operatingTime = "24시간"))
+        vm.toggleOpenNow()
+        advanceUntilIdle()
+        vm.onCameraMove(35.1, 129.0, 16.0)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.canResearch)
+        now += 24 * 60 * 60_000L
+        vm.refreshOpenNowIfStale()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.canResearch)
+        assertEquals(1, vm.uiState.value.clusters.sumOf { it.count })
+    }
 }

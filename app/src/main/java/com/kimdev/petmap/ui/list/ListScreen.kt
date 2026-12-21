@@ -140,6 +140,7 @@ fun ListScreen(
     // 탭 복귀·앱 복귀 때 거리 기준 위치를 최신으로 (앱을 켜 둔 채 이동한 경우)
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         if (locationPermission.granted) viewModel.refreshLocation()
+        viewModel.refreshOpenNowIfStale() // '영업 중'을 켜 둔 채 오래 있다 돌아오면 지금 시각으로 다시 거른다
     }
 
     // 칩 탭으로 권한을 요청했고 사용자가 허용함 → 위치 확보 후 거리순 켜기

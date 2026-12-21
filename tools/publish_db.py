@@ -114,9 +114,15 @@ def publish(site_repo, db_path, force=False):
     # (앱의 DataManifest 는 [A-Za-z0-9._-]+ 파일명을 받으므로 기존 설치에도 호환된다)
     redo_same_date = bool(previous) and data_date == previous["dataDate"] and sha256 != previous["sha256"]
     name = f"petmap-{data_date}-{sha256[:8]}.db.gz" if redo_same_date else f"petmap-{data_date}.db.gz"
-    gz_path = os.path.join(out_dir, name)
     # 기준일은 ISO(YYYY-MM-DD)라 문자열 비교가 곧 날짜 비교다. (기준일, 판 번호) 쌍으로 비교한다
     version = (data_date, data_revision)
+    # 이미 게시한 것과 같은 DB 를 다시 게시하면(게시 실패 뒤 재실행 등) 아무것도 바뀌지 않아야 한다 — 게시된 파일명을
+    # 그대로 쓴다. 해시 붙은 이름으로 나간 판을 기본 이름으로 다시 쓰면, 기본 이름에 남아 있던 직전 판 gz 가 이 판의
+    # 내용으로 덮여(위의 "그 자리에서 바뀜") 옛 매니페스트를 받은 기기가 SHA-256 불일치로 실패한다.
+    republish = bool(previous) and version == manifest_version(previous) and sha256 == previous["sha256"]
+    if republish:
+        name = previous["file"]
+    gz_path = os.path.join(out_dir, name)
     if previous and version <= manifest_version(previous) and not force:
         same = version == manifest_version(previous) and sha256 == previous["sha256"]
         if not same:
@@ -141,11 +147,12 @@ def publish(site_repo, db_path, force=False):
         f.write("\n")
     # 그보다 오래된 파일은 지운다 (리포가 계속 커지지 않게). 직전 매니페스트가 가리키던 gz 는 CDN 캐시 동안
     # 옛 매니페스트를 받은 기기를 위해 이번 게시까지는 남긴다.
+    # 같은 DB 재게시는 "새 게시"가 아니다 — 남겨 둔 직전 gz 를 여기서 지우면 재실행만으로 유예가 사라진다.
     keep = {name}
     if previous:
         keep.add(previous["file"])
     for old in os.listdir(out_dir):
-        if old.endswith(".db.gz") and old not in keep:
+        if old.endswith(".db.gz") and old not in keep and not republish:
             os.remove(os.path.join(out_dir, old))
     return out_dir, manifest
 

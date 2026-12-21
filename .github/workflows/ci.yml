@@ -77,7 +77,7 @@ jobs:
             "configuration_version": "1"
           }
           JSON
-          ./gradlew :app:bundleRelease -PallowDebugSigning -x uploadCrashlyticsMappingFileRelease
+          ./gradlew :app:bundleRelease -PallowDebugSigning -PallowNoMapKey -x uploadCrashlyticsMappingFileRelease
 
       - name: 리포트 업로드 (테스트/린트)
         if: always()

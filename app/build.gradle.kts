@@ -178,11 +178,21 @@ tasks.matching { it.name == "bundleRelease" }.configureEach {
     val allowDebugSigning = providers.gradleProperty("allowDebugSigning").isPresent
     val firebaseReady = file("google-services.json").exists()
     val allowNoFirebase = providers.gradleProperty("allowNoFirebase").isPresent
+    // 네이버 지도 Client ID 가 없으면 자리표시 값으로 빌드돼, 크래시 없이 빈 격자 지도만 나오는 앱이 스토어에 올라간다
+    // (401 은 logcat 에만 남는다). CI 처럼 키 없이 빌드 경로만 확인하려면 -PallowNoMapKey.
+    val mapKeyReady = prop("naver.map.clientId").let { it.isNotBlank() && it != "PLACEHOLDER" }
+    val allowNoMapKey = providers.gradleProperty("allowNoMapKey").isPresent
     doFirst {
         if (!keystoreReady && !allowDebugSigning) {
             throw GradleException(
                 "bundleRelease 는 릴리스 키스토어가 필요합니다. keystore.properties 를 설정하거나 " +
                     "로컬 검증용이면 -PallowDebugSigning 을 지정하세요."
+            )
+        }
+        if (!mapKeyReady && !allowNoMapKey) {
+            throw GradleException(
+                "bundleRelease 는 local.properties 의 naver.map.clientId 가 필요합니다(없으면 지도가 빈 격자로 나옴). " +
+                    "키 없이 빌드 경로만 확인하려면 -PallowNoMapKey 를 지정하세요."
             )
         }
         if (!firebaseReady && !allowNoFirebase) {

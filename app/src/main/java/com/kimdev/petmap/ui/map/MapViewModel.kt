@@ -1,5 +1,7 @@
 package com.kimdev.petmap.ui.map
 
+import kotlin.math.abs
+import androidx.annotation.VisibleForTesting
 import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -624,10 +626,32 @@ class MapViewModel @Inject constructor(
         fetch()
     }
 
+    /** 지금 시각(ms). 테스트가 시간을 흘려보낼 수 있게 바꿔 끼운다 */
+    @VisibleForTesting
+    internal var clockMs: () -> Long = System::currentTimeMillis
+
+    /** '영업 중' 필터로 마지막으로 거른 시각 ([refreshOpenNowIfStale]) */
+    private var openNowFilteredAtMs = 0L
+
+    /**
+     * 화면이 다시 보일 때 호출. '영업 중'은 조회한 순간의 시각으로 걸러 둔 결과라, 켜 둔 채 오래 있다 돌아오면
+     * 그사이 문 닫은 곳이 남고 문 연 곳이 빠진다. 마지막으로 거른 지 [OPEN_NOW_REFRESH_MS] 가 지났으면 보고 있던
+     * 범위(검색 마커 모드면 그 검색어)를 다시 조회한다. "다시 검색" 대기 중이면 사용자가 누를 때 새로 걸러지므로 둔다.
+     */
+    fun refreshOpenNowIfStale() {
+        val state = _uiState.value
+        if (!state.openNowOnly || state.isLoading || state.canResearch) return
+        if (abs(clockMs() - openNowFilteredAtMs) < OPEN_NOW_REFRESH_MS) return
+        // 저줌 집계 경로는 장소를 하나씩 거르지 않아 시각을 남기지 않는다 — 여기서 남겨야 복귀할 때마다 다시 조회하지 않는다
+        openNowFilteredAtMs = clockMs()
+        fetch()
+    }
+
     /** '영업 중' 필터가 켜져 있으면 지금 영업 중이라고 확실한 곳만 남긴다(정보 없음·판단불가는 제외 — 목록과 같은 정책) */
     private fun List<Place>.openNowFiltered(): List<Place> {
         if (!_uiState.value.openNowOnly) return this
         val now = LocalDateTime.now()
+        openNowFilteredAtMs = clockMs()
         return filter { OpeningHours.isOpenNow(it.operatingTime, it.closedDays, now) == true }
     }
 
@@ -845,6 +869,9 @@ class MapViewModel @Inject constructor(
         /** "지도에서 보기"로 특정 장소를 비출 때의 줌. */
         /** 묶는 사이 줌이 바뀌어 다시 묶는 횟수 상한 ([clusterAtCurrentZoom]) */
         private const val MAX_RECLUSTER = 3
+
+        /** '영업 중' 결과를 이만큼 지나 다시 보면 새로 거른다 */
+        const val OPEN_NOW_REFRESH_MS = 5 * 60_000L
 
         const val FOCUS_ZOOM = 16.0
 

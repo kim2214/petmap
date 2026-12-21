@@ -28,7 +28,7 @@ python3 tools/verify_db.py          # 에셋 DB ↔ Room 스키마 동기화 오
 ./gradlew :app:bundleRelease        # 스토어용 .aab (Play가 ABI 분리)
 ```
 
-- 서명은 `keystore.properties`(git 제외)에서 읽고, 없으면 디버그 서명으로 폴백(로컬 검증용). 단 `bundleRelease` 는 키스토어와 `app/google-services.json` 이 없으면 실패한다(우회: `-PallowDebugSigning` / `-PallowNoFirebase`).
+- 서명은 `keystore.properties`(git 제외)에서 읽고, 없으면 디버그 서명으로 폴백(로컬 검증용). 단 `bundleRelease` 는 키스토어·`app/google-services.json`·`naver.map.clientId` 가 없으면 실패한다(우회: `-PallowDebugSigning` / `-PallowNoFirebase` / `-PallowNoMapKey`).
 - 릴리스 빌드만 **실제 AdMob ID** 사용(`app/build.gradle.kts` release 블록). 디버그는 Google 테스트 ID.
 - **배포 순서 (필수)**: ① versionCode/versionName 범프를 커밋 → ② 그 커밋에 `vX.Y` 태그 → ③ 그 상태에서 `bundleRelease` → 업로드. 커밋 없이 배포하면 스토어 빌드를 재현할 소스가 사라진다(1.5 때 실제 발생, 히스토리 재작성으로 복구).
 

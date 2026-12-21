@@ -1,5 +1,7 @@
 package com.kimdev.petmap.ui.list
 
+import kotlin.math.abs
+import androidx.annotation.VisibleForTesting
 import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -139,6 +141,13 @@ class ListViewModel @Inject constructor(
     /** 시작 시 위치 확보([seedAndLocate])가 끝났는지 — 그 전의 [refreshLocation] 은 같은 조회를 겹쳐 돌릴 뿐이다 */
     private var initialLocateDone = false
 
+    /** 지금 시각(ms). 테스트가 시간을 흘려보낼 수 있게 바꿔 끼운다 */
+    @VisibleForTesting
+    internal var clockMs: () -> Long = System::currentTimeMillis
+
+    /** '영업 중' 필터로 첫 페이지를 마지막으로 거른 시각 ([refreshOpenNowIfStale]) */
+    private var openNowFilteredAtMs = 0L
+
     init {
         seedAndLocate()
         // 검색어/카테고리/정렬/필터 변경을 디바운스하여 재조회 + 상태 저장.
@@ -214,6 +223,7 @@ class ListViewModel @Inject constructor(
             }
             val visible = if (key.openNowOnly) {
                 val now = LocalDateTime.now()
+                if (!loadingMore) openNowFilteredAtMs = clockMs()
                 // 운영시간 파싱(정규식)은 CPU 작업이라 백그라운드에서 처리
                 withContext(defaultDispatcher) {
                     fetched.filter { OpeningHours.isOpenNow(it.operatingTime, it.closedDays, now) == true }
@@ -397,6 +407,17 @@ class ListViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 화면이 다시 보일 때(탭 복귀·앱 복귀) 호출. '영업 중'은 조회한 순간의 시각으로 걸러 둔 결과라, 켜 둔 채 오래
+     * 있다 돌아오면 그사이 문 닫은 곳이 남고 문 연 곳이 빠진다(카드 배지는 분 단위로 바뀌어 "영업종료"인데 목록에 있다).
+     * 마지막으로 거른 지 [OPEN_NOW_REFRESH_MS] 가 지났으면 다시 조회한다.
+     */
+    fun refreshOpenNowIfStale() {
+        if (!_uiState.value.openNowOnly || _uiState.value.isLoading) return
+        // 시계가 뒤로 간 경우(수동 변경)도 오래된 것으로 본다
+        if (abs(clockMs() - openNowFilteredAtMs) >= OPEN_NOW_REFRESH_MS) refreshSearch()
+    }
+
     fun setOpenNowOnly(enabled: Boolean) =
         _uiState.update { it.copy(openNowOnly = enabled) }
 
@@ -490,5 +511,8 @@ class ListViewModel @Inject constructor(
          * 밖 결과가 섞여 "주변" 탐색 의도와 어긋난다. 광역시 하나를 덮는 수준으로 잡았다.
          */
         const val NEARBY_RADIUS_KM = 30.0
+
+        /** '영업 중' 결과를 이만큼 지나 다시 보면 새로 거른다 */
+        const val OPEN_NOW_REFRESH_MS = 5 * 60_000L
     }
 }

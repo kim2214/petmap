@@ -21,3 +21,9 @@ internal suspend fun moveCameraThen(move: suspend () -> Unit, after: () -> Unit)
     }
     after()
 }
+
+/**
+ * 권한 요청 결과가 왔을 때 내 위치 따라가기를 켤지. 내 위치 버튼이 띄운 요청([pendingFollow])이 허용으로 끝났을 때만 —
+ * 첫 진입 자동 요청이나 다른 경로의 결과로는 켜지 않는다(그쪽은 화면의 "최초 1회" 규칙이 정한다).
+ */
+internal fun followAfterPermissionResult(pendingFollow: Boolean, granted: Boolean): Boolean = pendingFollow && granted

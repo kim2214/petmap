@@ -166,6 +166,13 @@ class MainActivity : ComponentActivity() {
         // 만들면 content 컨테이너를 못 찾아 setContent 가 죽는다(새로 설치한 첫 실행에서 약 20% 재현).
         window.decorView.post { AdsConsent.gather(this) }
     }
+
+    override fun onResume() {
+        super.onResume()
+        // 앞선 수집이 광고를 요청할 수 없는 채로 끝났으면(첫 실행 오프라인 등) 돌아올 때 다시 시도한다.
+        // 이미 끝났거나 진행 중이면 아무것도 하지 않는다. 첫 프레임 뒤여야 하는 이유는 onCreate 의 주석 참고.
+        window.decorView.post { AdsConsent.gather(this) }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

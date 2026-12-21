@@ -671,4 +671,54 @@ class ListViewModelTest {
         assertFalse(vm.uiState.value.canLoadMore)
         assertTrue(vm.uiState.value.reachedLimit)
     }
+
+    // --- '영업 중' 결과의 시간 경과 갱신 ---
+
+    @Test
+    fun `영업중을 켜 둔 채 오래 있다 돌아오면 지금 기준으로 다시 거른다`() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.dataset = listOf(testPlace("evening", operatingTime = "24시간"), testPlace("morning", operatingTime = null))
+        val vm = viewModel()
+        var now = 1_000_000L
+        vm.clockMs = { now }
+        advanceUntilIdle()
+        vm.setOpenNowOnly(true)
+        advanceUntilIdle()
+        assertEquals(listOf("evening"), vm.uiState.value.places.map { it.id })
+        val searches = repo.searchCount
+
+        // 금방 돌아오면(탭 전환 등) 다시 조회하지 않는다
+        now += ListViewModel.OPEN_NOW_REFRESH_MS - 1
+        vm.refreshOpenNowIfStale()
+        advanceUntilIdle()
+        assertEquals(searches, repo.searchCount)
+
+        // 그사이 한 곳은 문을 닫고 다른 곳이 열었다(시각이 흐른 것을 데이터로 흉내 낸다)
+        repo.dataset = listOf(testPlace("evening", operatingTime = null), testPlace("morning", operatingTime = "24시간"))
+        now += 1
+        vm.refreshOpenNowIfStale()
+        advanceUntilIdle()
+        assertEquals(listOf("morning"), vm.uiState.value.places.map { it.id })
+
+        // 방금 걸렀으니 곧바로 또 조회하지 않는다
+        val after = repo.searchCount
+        vm.refreshOpenNowIfStale()
+        advanceUntilIdle()
+        assertEquals(after, repo.searchCount)
+    }
+
+    @Test
+    fun `영업중이 꺼져 있으면 오래 지나도 다시 조회하지 않는다`() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.dataset = listOf(testPlace("a", operatingTime = "24시간"))
+        val vm = viewModel()
+        var now = 1_000_000L
+        vm.clockMs = { now }
+        advanceUntilIdle()
+        val searches = repo.searchCount
+
+        now += 24 * 60 * 60_000L
+        vm.refreshOpenNowIfStale()
+        advanceUntilIdle()
+
+        assertEquals(searches, repo.searchCount)
+    }
 }

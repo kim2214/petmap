@@ -164,15 +164,22 @@ fun MapScreen(
     }
 
     // 위치 권한 상태머신(요청/설정 안내 공용) + 네이버 위치 소스(파란 점)
-    val locationPermission = rememberLocationPermission(
-        settingsMessage = stringResource(R.string.location_message_map),
-    )
-    // 라이브러리 기본 rememberFusedLocationSource 는 FINE+COARSE 둘 다 있어야 권한 있음으로 보고,
-    // 아니면 Follow 를 켤 때마다 시스템 권한 요청을 다시 띄운다. 권한 상태머신과 같은 기준(하나라도 허용)을 쓴다.
-    val locationSource = rememberLocationSource(locationPermission)
     // rememberSaveable: 탭 전환·회전 시 NoFollow 로 초기화되면 아래 효과가 Follow 를 재지정해
     // 보고 있던 지역에서 내 위치로 카메라가 튀어 버린다.
     var trackingMode by rememberSaveable { mutableStateOf(LocationTrackingMode.NoFollow) }
+    // 내 위치 버튼을 눌러 권한을 요청한 상태 — 허용되면 그 탭이 하려던 일(내 위치 따라가기)을 이어서 한다.
+    // 아래 LaunchedEffect(granted) 의 자동 Follow 는 최초 1회뿐이라("이번만 허용" 만료 뒤 복원, 포커스 지도),
+    // 이게 없으면 허용해도 파란 점만 생기고 버튼을 한 번 더 눌러야 했다.
+    var pendingFollow by rememberSaveable { mutableStateOf(false) }
+    val locationPermission = rememberLocationPermission(
+        settingsMessage = stringResource(R.string.location_message_map),
+    ) { granted ->
+        if (followAfterPermissionResult(pendingFollow, granted)) trackingMode = LocationTrackingMode.Follow
+        pendingFollow = false // 거부면 지운다 — 남기면 나중에 설정에서 켜고 돌아왔을 때 카메라가 튄다
+    }
+    // 라이브러리 기본 rememberFusedLocationSource 는 FINE+COARSE 둘 다 있어야 권한 있음으로 보고,
+    // 아니면 Follow 를 켤 때마다 시스템 권한 요청을 다시 띄운다. 권한 상태머신과 같은 기준(하나라도 허용)을 쓴다.
+    val locationSource = rememberLocationSource(locationPermission)
     // 지도 유형 (기본/위성/지형). 공원·여행지 탐색 시 실제 지형 확인용.
     var mapType by rememberSaveable { mutableStateOf(MapType.Basic) }
     var showMapTypeMenu by remember { mutableStateOf(false) }
@@ -193,6 +200,7 @@ fun MapScreen(
     // 탭 복귀·앱 복귀 때 거리 기준 위치를 최신으로 (앱을 켜 둔 채 이동한 경우)
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         if (locationPermission.granted) viewModel.refreshLocation()
+        viewModel.refreshOpenNowIfStale() // '영업 중'을 켜 둔 채 오래 있다 돌아오면 지금 시각으로 다시 거른다
     }
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -680,7 +688,7 @@ fun MapScreen(
             FloatingActionButton(
                 onClick = {
                     if (granted) trackingMode = LocationTrackingMode.Follow
-                    else locationPermission.request() // 시스템 요청 → 영구 거부면 곧바로 설정 안내
+                    else pendingFollow = locationPermission.request() // 시스템 요청 → 영구 거부면 곧바로 설정 안내
                 },
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.primary,

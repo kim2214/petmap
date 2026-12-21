@@ -122,6 +122,32 @@ class PublishTest(unittest.TestCase):
         _, again = p.publish(self.site, self.db)
         self.assertEqual(first["sha256"], again["sha256"])
 
+    def test_republishing_a_hashed_revision_changes_nothing(self):
+        # 1판(기본 이름) → 2판(해시 붙은 이름) 게시 뒤 같은 2판을 다시 게시(게시 실패 뒤 재실행 등)
+        make_db(self.db, data_date="2026-10-14", revision=1)
+        out_dir, first = p.publish(self.site, self.db)
+        first_sha = p.sha256_of(os.path.join(out_dir, first["file"]))
+        self._rebuild("2026-10-14", places=4, revision=2)
+        _, second = p.publish(self.site, self.db)
+
+        _, again = p.publish(self.site, self.db)
+
+        self.assertEqual(second, again)  # 매니페스트가 기본 이름으로 되돌아가지 않는다
+        # 캐시된 1판 매니페스트를 받은 기기가 받을 1판 gz 는 그 내용 그대로 남아 있다(2판으로 덮이지 않는다)
+        self.assertEqual(first_sha, p.sha256_of(os.path.join(out_dir, first["file"])))
+        self.assertEqual(self._gz_files(out_dir), sorted([first["file"], second["file"]]))
+        with open(os.path.join(out_dir, p.MANIFEST), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), second)
+
+    def test_republishing_does_not_drop_the_kept_previous_gz(self):
+        make_db(self.db, data_date="2026-09-10")
+        p.publish(self.site, self.db)
+        self._rebuild("2026-10-14")
+        out_dir, _ = p.publish(self.site, self.db)
+        p.publish(self.site, self.db)
+        p.publish(self.site, self.db)
+        self.assertEqual(self._gz_files(out_dir), ["petmap-2026-09-10.db.gz", "petmap-2026-10-14.db.gz"])
+
     def test_keeps_previous_gz_once_then_removes_older(self):
         make_db(self.db, data_date="2026-09-10")
         p.publish(self.site, self.db)
