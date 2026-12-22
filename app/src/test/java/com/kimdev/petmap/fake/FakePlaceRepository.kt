@@ -153,6 +153,8 @@ class FakePlaceRepository : PlaceRepository {
 
     /** 설정하면 search 가 이 예외를 던진다 (조회 실패 시뮬레이션) */
     var searchFailure: Throwable? = null
+    /** 검색이 걸리는 시간(ms)을 요청 개수(limit)별로 — 자동완성(8건)과 마커 검색의 완료 순서를 만들 때 쓴다 */
+    var searchDelayMs: (limit: Int) -> Long = { 0 }
 
     override suspend fun search(
         query: String,
@@ -169,6 +171,7 @@ class FakePlaceRepository : PlaceRepository {
         lastSearchPetFilters = petFilters
         lastSearchMyPetKg = myPetKg
         searchGate?.await()
+        searchDelayMs(limit).let { if (it > 0) kotlinx.coroutines.delay(it) }
         searchFailure?.let { throw it }
         return dataset.filterBy(query, categories, petFilters, myPetKg, region).take(limit)
     }

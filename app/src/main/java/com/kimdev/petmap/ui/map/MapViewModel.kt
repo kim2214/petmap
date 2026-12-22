@@ -266,7 +266,10 @@ class MapViewModel @Inject constructor(
                     // 확정 검색(submitSearch)이 도는 중이면 자동완성을 띄우지 않는다 — 마지막 글자 직후 검색 키를
                     // 누르면 디바운스가 그 뒤에 터져, 마커 결과 위에 자동완성 목록이 다시 올라왔다
                     _uiState.update {
-                        if (it.searchQuery.trim() == q.trim() && searchJob?.isActive != true) {
+                        // 조회하는 사이 같은 검색어가 마커로 확정됐어도(검색 키 직후·프로세스 재생성 복원) 띄우지 않는다
+                        if (it.searchQuery.trim() == q.trim() && searchJob?.isActive != true &&
+                            it.searchMarkers?.query != q.trim()
+                        ) {
                             it.copy(searchResults = results, searchResultsFor = q.trim())
                         } else {
                             it

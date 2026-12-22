@@ -904,6 +904,25 @@ class MapViewModelTest {
     }
 
     @Test
+    fun `복원한 검색 위로 자동완성 목록이 올라오지 않는다 - 마커 검색이 자동완성 조회 중에 끝나도`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            repo.dataset = listOf(testPlace("a", name = "행복카페"))
+            val saved = SavedStateHandle()
+            val vm = viewModel(saved)
+            advanceUntilIdle()
+            vm.submitSearch("행복")
+            advanceUntilIdle()
+
+            // 실제 DB 처럼: 마커 검색은 자동완성 디바운스(250ms)보다 늦게, 자동완성 조회보다는 먼저 끝난다
+            repo.searchDelayMs = { limit -> if (limit == 8) 1_000 else 400 }
+            val restored = viewModel(saved)
+            advanceUntilIdle()
+
+            assertEquals("행복", restored.uiState.value.searchMarkers?.query)
+            assertTrue(restored.uiState.value.searchResults.isEmpty())
+        }
+
+    @Test
     fun `검색을 지운 뒤 재생성하면 마커 모드로 돌아가지 않는다`() = runTest(mainDispatcherRule.testDispatcher) {
         repo.dataset = listOf(testPlace("a", name = "행복카페"))
         val saved = SavedStateHandle()
