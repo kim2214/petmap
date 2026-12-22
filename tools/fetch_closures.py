@@ -26,7 +26,11 @@ DATASETS = {"animal_hospitals": "HOSPITAL", "animal_pharmacies": "PHARMACY"}
 CLOSED_STATUSES = ("폐업", "취소/말소/만료/정지/중지")
 OPEN_STATUS = "영업/정상"
 NEAR_METERS = 100.0
-OUT_COLUMNS = ["category", "name", "lat", "lng", "status", "closedDate"]
+# 이 거리 안에 영업 중인 인허가가 하나도 없는 폐업 기록은 loose=1 — build_db.py 가 이름 표기가 달라도
+# (기본 데이터셋 "셀메드미래약국" ↔ 인허가 "미래약국") 그 자리의 비슷한 이름을 폐업으로 본다.
+# 둘레에 영업 중인 곳이 있으면 같은 건물의 다른 사업자·이름을 바꿔 다시 허가받은 곳일 수 있어 정확한 이름만 본다.
+LOOSE_CLEAR_METERS = 150.0
+OUT_COLUMNS = ["category", "name", "lat", "lng", "status", "closedDate", "loose"]
 
 
 def closed_rows(source_rows, category, located=None):
@@ -34,9 +38,12 @@ def closed_rows(source_rows, category, located=None):
 
     located: 원본 좌표가 빈 영업 중 사업장의 {관리번호: (위도, 경도)}(fetch_hospitals.locate_missing).
     같은 자리에 다시 허가받으면서 좌표가 비어 들어온 곳을 폐업으로 오인하지 않게 한다.
+
+    loose: 폐업도 말소도 아닌 기록(영업·휴업 등, 이름 무관)이 150m 안에 하나도 없으면 "1".
     """
     located = located or {}
     open_by_name = {}
+    alive = {}  # 약 1km 격자 -> [(lat, lng)] — 폐업이 아닌 모든 기록
     closed = []
     for r in source_rows:
         status = (r.get("영업상태명") or "").strip()
@@ -46,6 +53,8 @@ def closed_rows(source_rows, category, located=None):
             pos = located.get(r.get("관리번호"))
         if not name or pos is None:
             continue
+        if status not in CLOSED_STATUSES:
+            alive.setdefault((int(pos[0] * 100), int(pos[1] * 100)), []).append(pos)
         key = build_db.normalize_name(build_db.clean_name(name))
         if not key:
             continue
@@ -53,6 +62,13 @@ def closed_rows(source_rows, category, located=None):
             open_by_name.setdefault(key, []).append(pos)
         elif status in CLOSED_STATUSES:
             closed.append((key, name, pos, status, (r.get("폐업일자") or "").strip()))
+
+    def anything_alive_near(lat, lng):
+        ci, cj = int(lat * 100), int(lng * 100)
+        return any(build_db.near(lat, lng, la, ln, LOOSE_CLEAR_METERS)
+                   for di in (-1, 0, 1) for dj in (-1, 0, 1)
+                   for la, ln in alive.get((ci + di, cj + dj), ()))
+
     out = []
     for key, name, (lat, lng), status, closed_date in closed:
         if any(build_db.near(lat, lng, la, ln, NEAR_METERS) for la, ln in open_by_name.get(key, ())):
@@ -60,6 +76,7 @@ def closed_rows(source_rows, category, located=None):
         out.append({
             "category": category, "name": name, "lat": f"{lat:.7f}", "lng": f"{lng:.7f}",
             "status": status, "closedDate": closed_date,
+            "loose": "" if anything_alive_near(lat, lng) else "1",
         })
     return out
 

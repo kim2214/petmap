@@ -47,6 +47,28 @@ class ClosedRowsTest(unittest.TestCase):
         self.assertEqual(len(fc.closed_rows([src("행복동물병원", "취소/말소/만료/정지/중지")], "HOSPITAL")), 1)
 
 
+class LooseFlagTest(unittest.TestCase):
+    """둘레 150m 에 영업 중인 인허가가 하나도 없는 폐업 기록만 loose — 이름이 정확히 안 맞아도 폐업으로 본다."""
+
+    def test_no_live_licence_around_is_loose(self):
+        rows = fc.closed_rows([src("미래약국", "폐업")], "PHARMACY")
+        self.assertEqual([r["loose"] for r in rows], ["1"])
+
+    def test_any_live_licence_nearby_makes_it_strict(self):
+        # 같은 건물에 다른 이름으로 영업 중인 곳이 있다 — 이름을 바꿔 다시 허가받았거나 다른 사업자일 수 있다
+        for status in ("영업/정상", "휴업"):
+            rows = fc.closed_rows([src("미래약국", "폐업"), src("셀메드미래약국", status, x=X + 80)], "PHARMACY")
+            self.assertEqual([(r["name"], r["loose"]) for r in rows], [("미래약국", "")], status)
+
+    def test_live_licence_farther_than_150m_does_not_count(self):
+        rows = fc.closed_rows([src("미래약국", "폐업"), src("다른약국", "영업/정상", x=X + 400)], "PHARMACY")
+        self.assertEqual([r["loose"] for r in rows], ["1"])
+
+    def test_other_closed_records_do_not_count_as_live(self):
+        rows = fc.closed_rows([src("미래약국", "폐업"), src("옛날약국", "취소/말소/만료/정지/중지", x=X + 20)], "PHARMACY")
+        self.assertEqual(sorted(r["loose"] for r in rows), ["1", "1"])
+
+
 class BuildDbClosedTest(unittest.TestCase):
     def test_is_closed_matches_category_name_and_distance(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -61,6 +83,42 @@ class BuildDbClosedTest(unittest.TestCase):
         self.assertFalse(b.is_closed(closed, "PHARMACY", "온누리약국", 37.502, 127.0))   # 약 220m
         self.assertFalse(b.is_closed(closed, "HOSPITAL", "온누리약국", 37.5, 127.0))     # 다른 업종
         self.assertFalse(b.is_closed(closed, "PHARMACY", "새온누리약국", 37.5, 127.0))   # 다른 이름
+
+    def closed_list(self, *rows):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "closed.csv")
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=fc.OUT_COLUMNS)
+                w.writeheader()
+                for category, name, loose in rows:
+                    w.writerow({"category": category, "name": name, "lat": "37.5", "lng": "127.0",
+                                "status": "폐업", "closedDate": "2026-01-14", "loose": loose})
+            return b.read_closed(path)
+
+    def test_loose_closure_matches_spelling_variants_nearby(self):
+        closed = self.closed_list(("PHARMACY", "미래약국", "1"), ("HOSPITAL", "인성동물병원(출장전문)", "1"),
+                                  ("HOSPITAL", "김태오 동물병원", "1"))
+        self.assertTrue(b.is_closed(closed, "PHARMACY", "셀메드미래약국", 37.5002, 127.0))        # 체인 접두어
+        self.assertTrue(b.is_closed(closed, "HOSPITAL", "인성동물병원 출장전문", 37.5002, 127.0))  # 괄호 표기
+        self.assertTrue(b.is_closed(closed, "HOSPITAL", "김태오가축병원", 37.5002, 127.0))
+        self.assertFalse(b.is_closed(closed, "PHARMACY", "셀메드미래약국", 37.501, 127.0))        # 약 110m — 다른 자리
+        self.assertFalse(b.is_closed(closed, "PHARMACY", "행복약국", 37.5, 127.0))                # 다른 이름
+        self.assertFalse(b.is_closed(closed, "HOSPITAL", "셀메드미래약국", 37.5, 127.0))          # 다른 업종
+
+    def test_strict_closure_needs_the_exact_name(self):
+        closed = self.closed_list(("PHARMACY", "미래약국", ""))
+        self.assertFalse(b.is_closed(closed, "PHARMACY", "셀메드미래약국", 37.5, 127.0))
+        self.assertTrue(b.is_closed(closed, "PHARMACY", "미래 약국", 37.5, 127.0))
+
+    def test_closed_list_without_loose_column_still_reads(self):
+        # 이전 버전의 closed.csv (열 없음) → 정확한 이름만 본다
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "closed.csv")
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write("category,name,lat,lng,status,closedDate\nPHARMACY,미래약국,37.5,127.0,폐업,2026-01-14\n")
+            closed = b.read_closed(path)
+        self.assertTrue(b.is_closed(closed, "PHARMACY", "미래약국", 37.5, 127.0))
+        self.assertFalse(b.is_closed(closed, "PHARMACY", "셀메드미래약국", 37.5, 127.0))
 
 
 

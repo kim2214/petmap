@@ -71,6 +71,7 @@ import math
 import os
 import re
 import sqlite3
+import statistics
 import sys
 
 ROOM_IDENTITY_HASH = "f73e8da48ecee6b464710547abbab63e"  # app/schemas/**/<DB_VERSION>.json 의 identityHash (현재 10.json)
@@ -116,7 +117,13 @@ def clean_phone(phone):
         return phone
     prefix = 2 if d.startswith("02") else 4 if d.startswith("050") else 3
     exchange = d[prefix:-4]
-    return None if len(d) - prefix >= 6 and set(exchange) <= {"0"} else phone
+    if len(d) - prefix >= 6 and set(exchange) <= {"0"}:
+        return None
+    # 지역번호(02, 031~064) 뒤의 국번은 0 으로 시작하지 않는다 — "02087032720", "054-054-0054"(지역번호를 두 번 적음)
+    # 같은 값은 걸 수 없는 번호다. 070·050·010 은 이 규칙 밖이다.
+    if len(d) >= 9 and re.match(r"0(?:2|[3-6]\d)$", d[:prefix]) and d[prefix:prefix + 1] == "0":
+        return None
+    return phone
 
 
 _HOST_RE = re.compile(r"(?:https?://)?[\w-]+(?:\.[\w-]+)+")  # 한글 도메인도 주소다
@@ -125,6 +132,9 @@ _ASCII_HOST_RE = re.compile(r"(?<![\w@.-])(?:https?://)?[A-Za-z0-9-]+(?:\.[A-Za-
 _NEXT_VALUE_RE = re.compile(r",\s+|\s+(?=https?:?//)")   # 값 여럿: "a.com, b.com" · "http://a http://b"
 _URL_PIECE_RE = re.compile(r"[!-~]+")                     # 공백으로 끊긴 주소의 나머지 조각(영문·기호만)
 _HOST_COMMA_RE = re.compile(r"^((?:https?://)?[A-Za-z0-9.-]+),(?=[A-Za-z0-9-]+(?:[./]|$))")
+
+
+_EMAIL_RE = re.compile(r"(?:https?://)?[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
 def clean_homepage(url):
@@ -149,6 +159,11 @@ def clean_homepage(url):
     joined = re.sub(r"^(https?)(?::/*|//)", r"\1://", joined)
     joined = _HOST_COMMA_RE.sub(r"\1.", joined)
     if joined.startswith("about:"):
+        return None
+    if _EMAIL_RE.fullmatch(joined):  # "http://someone@naver.com" — 메일 주소를 적은 것 ("band.us/@name" 은 주소다)
+        return None
+    host = re.sub(r"^https?://", "", joined).split("/", 1)[0]
+    if "?" in host.split(".", 1)[0]:  # "caf?.naver.com" — 호스트 이름의 글자가 깨졌다
         return None
     if "." in joined and (_HOST_RE.match(joined) or not re.search(r"[\s(]", text)):
         return joined
@@ -249,9 +264,30 @@ _CORP_RE = re.compile(r"^(?:\(주\)|㈜|\(유\)|\(사\)|\(재\)|주식회사|유
 
 def clean_name(name):
     """상호에서 법인 표기(앞/뒤)를 제거한다. 결과가 비면 원문 유지."""
-    n = (name or "").strip()
+    # 원본의 줄 맞춤 공백("명휘동물병원             *출장진료전문병원")도 한 칸으로 줄인다
+    n = re.sub(r"\s+", " ", name or "").strip()
     cleaned = _CORP_RE.sub("", n).strip()
     return cleaned or n
+
+
+def usable_name(name, category):
+    """이름으로 쓸 수 있는 값인지. 글자·숫자가 하나도 없는 값("-")은 이름이 아니다.
+    인허가에서 오는 병원·약국은 한 글자 이름("서")도 잘린 등록명으로 보고 뺀다(다른 업종의 한 글자 상호는 실재한다)."""
+    letters = re.sub(r"[^0-9A-Za-z가-힣一-鿿]", "", name or "")
+    return len(letters) >= (2 if category in SAME_BUILDING_CATEGORIES else 1)
+
+
+# 반려동물을 데려갈 수 있는 병원이 아닌 곳: 진료실 없이 농가를 도는 출장진료 전문(등록 주소는 사무실·자택),
+# 축협·양돈·낙농 조합 부설, 양계·수산 같은 산업동물 전문. 이름에 그 표지가 분명한 곳만 뺀다 —
+# "○○가축병원"은 시골에서 반려동물도 보는 곳이 섞여 있어 남긴다. "현대동물병원"(…대동물…)·"한우리동물병원"처럼
+# 글자만 겹치는 이름을 잡지 않도록 낱말을 고른다.
+_LIVESTOCK_RE = re.compile(
+    r"출장|산업동물|축협|축산|농협|협동조합|양돈|낙농|양계|가금|양봉|피그|수산동물|수산질병|목장|가축약품|한우(?!리)")
+
+
+def livestock_only(name, category):
+    """산업동물·출장진료 전문 동물병원인지 (반려동물 동반 장소로 싣지 않는다)"""
+    return category == "HOSPITAL" and bool(_LIVESTOCK_RE.search(re.sub(r"\s+", "", name or "")))
 
 
 def sort_key(name):
@@ -436,6 +472,10 @@ SAME_BUILDING_METERS = 30.0
 SAME_BUILDING_CATEGORIES = ("HOSPITAL", "PHARMACY")
 # 같은 업종·같은 전화번호가 이 거리 안에 다른 이름으로 또 나오면 상호가 바뀐 같은 곳으로 본다
 SAME_PHONE_METERS = 50.0
+# 같은 업종·같은 전화번호에 이름까지 서로의 변형(name_variant)이면 더 멀어도 같은 곳이다 — 데이터셋마다 좌표가
+# 수십~수백 m 어긋난다("별담은온누리약국" ↔ "별담은약국" 86m, 같은 도로명주소). 상호 변경 규칙과 마찬가지로 앞 파일의
+# 장소와만 견주고, 그 이름이 이 파일에도 따로 살아 있으면(같은 건물의 두 사업자) 묶지 않는다.
+SAME_PHONE_VARIANT_METERS = 300.0
 
 
 def name_variant(name_a, name_b, category="HOSPITAL"):
@@ -648,24 +688,74 @@ def first_col(r, *names):
     return None
 
 
+FAR_FROM_DISTRICT_KM = 50.0
+
+
+def far_from_district(places, limit_km=FAR_FROM_DISTRICT_KM):
+    """주소의 시/군/구에 비해 좌표가 동떨어진 곳 → [(거리 km, 이름, 주소)] 먼 순.
+
+    places: [(이름, 주소, 위도, 경도)]. 같은 시/군/구(5곳 이상) 장소들의 좌표 중앙값에서 limit_km 넘게 떨어진 곳이다.
+    원본의 좌표 오타(위도 한 자리)가 이렇게 드러난다. 백령도·흑산도처럼 군청에서 먼 섬도 걸리므로 빼지는 않고
+    빌드 출력에 알리기만 한다."""
+    groups = {}
+    for name, address, lat, lng in places:
+        tokens = (address or "").split()
+        if len(tokens) >= 2:
+            groups.setdefault((tokens[0], tokens[1]), []).append((name, address, lat, lng))
+    out = []
+    for members in groups.values():
+        if len(members) < 5:
+            continue
+        mid_lat = statistics.median(m[2] for m in members)
+        mid_lng = statistics.median(m[3] for m in members)
+        for name, address, lat, lng in members:
+            km = math.hypot((lat - mid_lat) * 111.0, (lng - mid_lng) * 111.0 * math.cos(math.radians(lat)))
+            if km > limit_km:
+                out.append((round(km), name, address))
+    return sorted(out, reverse=True)
+
+
 CLOSED_NEAR_METERS = 100.0
 
 
+# 폐업 기록 둘레에 영업 중인 인허가가 하나도 없을 때(fetch_closures.py 의 loose 표시)는 이름 표기가 달라도
+# 이 거리 안의 비슷한 이름(same_building_dup)을 그 폐업한 곳으로 본다.
+CLOSED_LOOSE_METERS = 50.0
+_LOOSE = "~"  # read_closed 결과에서 느슨한 대조용 목록을 담는 키의 표식
+
+
 def read_closed(path):
-    """폐업 목록 → {(category, normalize_name): [(lat, lng)]}"""
+    """폐업 목록 → {(category, normalize_name): [(lat, lng)], (category, "~"): [(lat, lng, core_name)]}
+
+    두 번째 꼴은 loose 열이 1인 기록만 담는다(옛 closed.csv 에는 그 열이 없다 → 비어 있음)."""
     closed = {}
     with open(path, encoding="utf-8", newline="") as f:
         for r in csv.DictReader(f):
-            key = normalize_name(clean_name(r["name"]))
+            name = clean_name(r["name"])
+            pos = float(r["lat"]), float(r["lng"])
+            key = normalize_name(name)
             if key:
-                closed.setdefault((r["category"], key), []).append((float(r["lat"]), float(r["lng"])))
+                closed.setdefault((r["category"], key), []).append(pos)
+            core = core_name(name, r["category"])
+            if core and (r.get("loose") or "").strip() == "1":
+                closed.setdefault((r["category"], _LOOSE), []).append(pos + (core,))
     return closed
 
 
 def is_closed(closed, category, name, lat, lng):
-    return any(
-        near(lat, lng, la, ln, CLOSED_NEAR_METERS)
-        for la, ln in closed.get((category, normalize_name(name)), ())
+    """폐업한 곳인지: 같은 이름의 폐업 기록이 100m 안에 있거나, 둘레에 영업 중인 인허가가 없는 폐업 기록(loose)이
+    50m 안에 비슷한 이름으로 있다 — "인성동물병원 출장전문" ↔ "인성동물병원(출장전문)", "셀메드미래약국" ↔ "미래약국"처럼
+    기본 데이터셋과 인허가의 표기가 달라 이름이 정확히 맞지 않는 폐업을 잡는다."""
+    if any(near(lat, lng, la, ln, CLOSED_NEAR_METERS)
+           for la, ln in closed.get((category, normalize_name(name)), ())):
+        return True
+    loose = closed.get((category, _LOOSE))
+    if not loose:
+        return False
+    core = core_name(name, category)
+    return bool(core) and any(
+        near(lat, lng, la, ln, CLOSED_LOOSE_METERS) and same_building_dup(core, c, category)
+        for la, ln, c in loose
     )
 
 
@@ -716,10 +806,22 @@ def main():
         sys.exit(1)
 
     rows = {}  # id -> tuple (dedup: 첫 등장 유지 — 먼저 준 파일이 우선)
-    by_name = {}  # normalize_name -> [(lat, lng)] (좌표가 다른 같은 가게 판정용)
-    by_cell = {}  # grid_cell -> [(lat, lng, category, core_name)] (같은 건물·표기 다른 이름 판정용)
-    # (정규화 이름, 도로명주소) — 데이터셋마다 좌표가 수백 m 어긋나도(지오코딩 차이) 이름·주소가 같으면 같은 곳
-    by_name_addr = set()
+    by_name = {}  # normalize_name -> [(lat, lng, id)] (좌표가 다른 같은 가게 판정용)
+    by_cell = {}  # grid_cell -> [(lat, lng, category, core_name, id)] (같은 건물·표기 다른 이름 판정용)
+    # (정규화 이름, 도로명주소) -> id — 데이터셋마다 좌표가 수백 m 어긋나도(지오코딩 차이) 이름·주소가 같으면 같은 곳
+    by_name_addr = {}
+
+    def fill_blanks(kept_id, phone, hours, closed_days):
+        """중복으로 버리는 행이 가진 전화·운영시간을, 남기는 장소의 빈 칸에 옮긴다(먼저 준 파일이 우선이라
+        기본 데이터셋 행이 남는데, 그 행은 비어 있고 인허가·약국 정보 쪽에만 값이 있는 경우가 있다).
+        휴무일은 운영시간과 한 벌이라 운영시간을 옮길 때만 함께 옮긴다. → 채운 칸 수"""
+        kept = rows[kept_id]
+        new_phone = kept[7] or phone
+        new_hours, new_closed = (hours, kept[9] or closed_days) if hours and not kept[8] else (kept[8], kept[9])
+        filled = (new_phone != kept[7]) + (new_hours != kept[8])
+        if filled:
+            rows[kept_id] = kept[:7] + (new_phone, new_hours, new_closed) + kept[10:]
+        return filled
     # (카테고리, 전화 숫자열) -> [[id, lat, lng, 파일 순번, 정규화 이름]] (상호가 바뀐 같은 곳 판정용)
     by_phone = {}
     files = []
@@ -746,6 +848,7 @@ def main():
                 "동반 가능 장소만 담는 앱 취지상 이 데이터셋은 넣을 수 없다"
             )
         added = filtered = near_dups = addr_dups = building_dups = closed_dups = renamed = moved = 0
+        bad_names = livestock = phone_dups = filled = 0
         # 이 파일에 영업 중으로 실린 (카테고리, 정규화 이름) -> [(lat, lng)]. 앞 파일의 옛 상호가 여기에도
         # 따로 살아 있으면(같은 건물의 두 사업자) 상호 변경으로 보지 않는다.
         file_names = {}
@@ -774,9 +877,20 @@ def main():
             pid = f"{name}_{lat_s}_{lng_s}"
             if pid in rows:
                 continue
+            category = category_name(r.get("카테고리3"), r.get("카테고리1"))
+            if not usable_name(name, category):
+                bad_names += 1
+                continue
+            if livestock_only(name, category):
+                livestock += 1
+                continue
+            phone = clean_phone(meaningful(first_col(r, "전화번호", "시설 전화번호")))
+            hours, closed_days = meaningful(r.get("운영시간")), meaningful(r.get("휴무일"))
             key = normalize_name(name)
-            if key and any(near(lat, lng, la, ln) for la, ln in by_name.get(key, ())):
+            twin = next((i for la, ln, i in by_name.get(key, ()) if near(lat, lng, la, ln)), None) if key else None
+            if twin:
                 near_dups += 1
+                filled += fill_blanks(twin, phone, hours, closed_days)
                 continue
             src_road = normalize_sido(meaningful(r.get("도로명주소")) or "")
             src_lot = normalize_sido((r.get("지번주소") or "").strip())
@@ -784,8 +898,8 @@ def main():
             addr = address_key(new_road)
             if key and addr and (key, addr) in by_name_addr:
                 addr_dups += 1
+                filled += fill_blanks(by_name_addr[(key, addr)], phone, hours, closed_days)
                 continue
-            category = category_name(r.get("카테고리3"), r.get("카테고리1"))
             if closed and is_closed(closed, category, name, lat, lng):
                 if pid not in closed_ids:
                     closed_ids.add(pid)
@@ -793,37 +907,52 @@ def main():
                 continue
             core = core_name(name, category)
             ci, cj = grid_cell(lat, lng)
-            phone = clean_phone(meaningful(first_col(r, "전화번호", "시설 전화번호")))
             pkey = phone_key(phone) if category in SAME_BUILDING_CATEGORIES else ""
             alias = category == "PHARMACY" and pharmacy_alias_dup(name)
-            if category in SAME_BUILDING_CATEGORIES and any(
-                cat == category and (
+
+            def other_number(other_id):
+                """둘 다 전화번호가 있는데 서로 다르다 — '○○동물약국' 등록명 규칙을 쓰지 않는다(나란히 있는 다른 약국)"""
+                other = phone_key(rows[other_id][7])
+                return bool(pkey and other and pkey != other)
+
+            twin = next((
+                i for di in (-1, 0, 1) for dj in (-1, 0, 1)
+                for la, ln, cat, c, i in by_cell.get((ci + di, cj + dj), ())
+                if cat == category and (
                     (core and same_building_dup(core, c, category) and near(lat, lng, la, ln, SAME_BUILDING_METERS))
-                    or (alias and near(lat, lng, la, ln, PHARMACY_ALIAS_METERS))
+                    or (alias and near(lat, lng, la, ln, PHARMACY_ALIAS_METERS) and not other_number(i))
                 )
-                for di in (-1, 0, 1) for dj in (-1, 0, 1)
-                for la, ln, cat, c in by_cell.get((ci + di, cj + dj), ())
-            ):
+            ), None) if category in SAME_BUILDING_CATEGORIES else None
+            if twin:
                 building_dups += 1
+                filled += fill_blanks(twin, phone, hours, closed_days)
                 continue
             # 같은 전화번호가 앞 파일에 다른 이름으로 있고 그 이름이 이 파일에는 없다 → 상호가 바뀐 같은 곳.
             # 앞 장소(id·동반 정보)는 그대로 두고 이름만 뒤 파일(인허가 = 현행 상호) 것으로 바꾼다.
             # 기본 데이터셋은 갱신이 느려 옛 상호가 남고, 상호만 바꾼 곳은 폐업 기록이 없어 폐업 정리에도 안 걸린다.
             # 표기만 다른 이름(name_variant)은 앞 이름을 유지하고 중복으로만 뺀다 — 인허가 등록명이 간판보다
             # 낫다는 보장이 없다("VI센트럴동물병원" ↔ "센트럴"). "○○동물약국" 식 등록명도 마찬가지.
+            # 이름이 서로의 변형이면 300m 까지 같은 곳으로 본다(SAME_PHONE_VARIANT_METERS) — 이름까지 같은 경우는
+            # 아래의 "이전" 규칙이 위치를 새 자리로 옮기므로 여기서 잡지 않는다.
             old = next((e for e in by_phone.get((category, pkey), ())
-                        if e[3] != file_index and near(lat, lng, e[1], e[2], SAME_PHONE_METERS)), None) if pkey else None
+                        if e[3] != file_index and (
+                            near(lat, lng, e[1], e[2], SAME_PHONE_METERS)
+                            or (e[4] != key and near(lat, lng, e[1], e[2], SAME_PHONE_VARIANT_METERS)
+                                and name_variant(name, rows[e[0]][1], category)))), None) if pkey else None
             if old and not any(near(old[1], old[2], la, ln) for la, ln in file_names.get((category, old[4]), ())):
                 if alias or name_variant(name, rows[old[0]][1], category):
                     building_dups += 1
+                    phone_dups += 1
+                    filled += fill_blanks(old[0], phone, hours, closed_days)
                     continue
                 kept = rows[old[0]]
                 rows[old[0]] = kept[:1] + (name,) + kept[2:-1] + (sort_key(name),)
                 old[4] = key
                 if key:
-                    by_name.setdefault(key, []).append((old[1], old[2]))
+                    by_name.setdefault(key, []).append((old[1], old[2], old[0]))
                 oi, oj = grid_cell(old[1], old[2])
-                by_cell.setdefault((oi, oj), []).append((old[1], old[2], category, core))
+                by_cell.setdefault((oi, oj), []).append((old[1], old[2], category, core, old[0]))
+                filled += fill_blanks(old[0], phone, hours, closed_days)
                 renamed += 1
                 continue
             road, lot = new_road or new_lot, new_lot
@@ -840,10 +969,11 @@ def main():
                 kept = rows[gone[0]]
                 rows[gone[0]] = kept[:3] + (road, lot, lat, lng) + kept[7:15] + (None,) + kept[16:]
                 gone[1], gone[2] = lat, lng
-                by_name[key].append((lat, lng))
+                by_name[key].append((lat, lng, gone[0]))
                 if addr:
-                    by_name_addr.add((key, addr))
-                by_cell.setdefault((ci, cj), []).append((lat, lng, category, core))
+                    by_name_addr.setdefault((key, addr), gone[0])
+                by_cell.setdefault((ci, cj), []).append((lat, lng, category, core, gone[0]))
+                filled += fill_blanks(gone[0], phone, hours, closed_days)
                 moved += 1
                 continue
             # 주차: Y/N → 1/0, 그 외(컬럼 없음 포함) → NULL
@@ -866,31 +996,41 @@ def main():
             rows[pid] = (
                 pid, name, category, road,
                 lot, lat, lng,
-                phone, meaningful(r.get("운영시간")),
-                meaningful(r.get("휴무일")), clean_homepage(meaningful(first_col(r, "홈페이지", "웹사이트"))),
+                phone, hours,
+                closed_days, clean_homepage(meaningful(first_col(r, "홈페이지", "웹사이트"))),
                 pet_size, restriction,
                 indoor, outdoor,
                 parking, fee, meaningful(r.get("애견 동반 추가 요금")), desc,
                 parse_max_pet_kg(pet_size), sort_key(name),
             )
             if key:
-                by_name.setdefault(key, []).append((lat, lng))
+                by_name.setdefault(key, []).append((lat, lng, pid))
                 if addr:
-                    by_name_addr.add((key, addr))
-            by_cell.setdefault((ci, cj), []).append((lat, lng, category, core))
+                    by_name_addr.setdefault((key, addr), pid)
+            by_cell.setdefault((ci, cj), []).append((lat, lng, category, core, pid))
             if pkey:
                 by_phone.setdefault((category, pkey), []).append([pid, lat, lng, file_index, key])
             added += 1
         print(f"  {os.path.basename(csv_path)}: 동반가능 Y 이외 제외 {filtered}건, 신규 반영 {added}건, "
               f"이름·150m 중복 제외 {near_dups}건, 같은 이름·주소 중복 제외 {addr_dups}건, 같은 건물·비슷한 이름 중복 제외 {building_dups}건"
+              + (f"(그중 같은 전화 {phone_dups}건)" if phone_dups else "")
               + (f", 같은 전화·상호 변경 반영 {renamed}건" if renamed else "")
               + (f", 같은 이름·전화 이전 반영 {moved}건" if moved else "")
-              + (f", 인허가 폐업 제외 {closed_dups}곳" if closed else ""))
+              + (f", 인허가 폐업 제외 {closed_dups}곳" if closed else "")
+              + (f", 산업동물·출장 전문 병원 제외 {livestock}곳" if livestock else "")
+              + (f", 이름이 아닌 값 제외 {bad_names}건" if bad_names else "")
+              + (f", 중복 행에서 빈 전화·운영시간 채움 {filled}칸" if filled else ""))
 
     ds = districts.stats
     if sum(ds.values()):
         print(f"  구 개편명 반영: 동 대응 {ds['dong']}곳, 단일 후보 {ds['single']}곳, 가까운 곳 기준 {ds['near']}곳"
               + (f", 정하지 못해 옛 이름 유지 {ds['unknown']}곳" if ds["unknown"] else ""))
+
+    far = far_from_district([(t[1], t[3] or t[4], t[5], t[6]) for t in rows.values()])
+    if far:
+        print(f"  ! 좌표가 주소의 시/군/구에서 {FAR_FROM_DISTRICT_KM:.0f}km 넘게 떨어진 곳 {len(far)}곳 (먼 섬이 아니면 원본 좌표 오타):")
+        for km, name, address in far[:10]:
+            print(f"      {km}km  {name} — {address}")
 
     # 장소 id 안정화: 지우기 전에 이전 DB(기본은 덮어쓸 출력 파일)에서 같은 장소의 id 를 물려받는다
     if previous_path is None:

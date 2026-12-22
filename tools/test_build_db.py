@@ -341,6 +341,68 @@ class CleanContactTest(unittest.TestCase):
 
 
 
+class DataQualityHelpersTest(unittest.TestCase):
+    def test_phone_whose_exchange_starts_with_zero_is_blanked(self):
+        for phone in ("02087032720", "054-054-0054", "042-0551-0806", "051-012-3607"):
+            self.assertIsNone(b.clean_phone(phone), phone)
+
+    def test_phones_outside_the_area_code_rule_are_kept(self):
+        for phone in ("02-549-0275", "031-405-1354", "070-0822-0160", "0507-0361-0832", "010-0123-4567",
+                      "1588-0000", "02022088"):
+            self.assertEqual(b.clean_phone(phone), phone)
+
+    def test_email_or_broken_host_is_not_a_homepage(self):
+        self.assertIsNone(b.clean_homepage("http://sujin3467@naver.com"))
+        self.assertIsNone(b.clean_homepage("someone@naver.com"))
+        self.assertIsNone(b.clean_homepage("caf?.naver.com/daecheongdam"))
+
+    def test_at_sign_in_path_and_query_strings_are_still_addresses(self):
+        for value in ("https://band.us/@top10", "http://instagram.com/@_sugarpine", "https://a.com?x=1",
+                      "http://www.cha.go.kr/View.jsp?mc=NS_04&VdkVgwKey=15,00470000,33"):
+            self.assertEqual(b.clean_homepage(value), value)
+
+    def test_name_whitespace_runs_collapse_but_symbols_stay(self):
+        self.assertEqual(b.clean_name("명휘동물병원             *출장진료전문병원"), "명휘동물병원 *출장진료전문병원")
+        self.assertEqual(b.clean_name("커피RO*"), "커피RO*")
+        self.assertEqual(b.clean_name("수상한감자탕*뼈찜"), "수상한감자탕*뼈찜")
+
+    def test_usable_name(self):
+        self.assertFalse(b.usable_name("-", "PHARMACY"))
+        self.assertFalse(b.usable_name("**", "CAFE"))
+        self.assertFalse(b.usable_name("서", "PHARMACY"))     # 인허가의 잘린 등록명
+        self.assertTrue(b.usable_name("숲", "CAFE"))           # 다른 업종의 한 글자 상호는 실재한다
+        self.assertTrue(b.usable_name("종로", "PHARMACY"))
+        self.assertTrue(b.usable_name("農和동물병원", "HOSPITAL"))
+
+    def test_livestock_and_house_call_only_clinics(self):
+        for name in ("도드람양돈협동조합동물병원", "당진축협동물병원", "강민동물병원(출장진료전문병원)",
+                     "주영동물병원「산업동물 출장진료 전문」", "제주피그클리닉", "사천수산동물병원", "예임양계병원",
+                     "신광목장동물병원", "한우사랑동물병원", "전남낙농농협 보성공장 동물병원", "우성가축약품",
+                     "명휘동물병원 *출장 진료전문병원"):
+            self.assertTrue(b.livestock_only(name, "HOSPITAL"), name)
+
+    def test_similar_looking_pet_clinics_are_kept(self):
+        # "…대동물…"·"한우리"처럼 글자만 겹치는 이름, 반려동물도 보는 곳이 섞인 "○○가축병원"
+        for name in ("현대동물병원", "한우리 동물병원", "강한우리동물병원", "대관령 가축병원", "수산동 동물병원",
+                     "24시 스마트동물병원"):
+            self.assertFalse(b.livestock_only(name, "HOSPITAL"), name)
+
+    def test_livestock_words_only_matter_for_hospitals(self):
+        self.assertFalse(b.livestock_only("대관령양떼목장", "TRAVEL"))
+        self.assertFalse(b.livestock_only("축협하나로마트 약국", "PHARMACY"))
+
+    def test_far_from_district_flags_coordinate_typos_only(self):
+        places = [(f"강릉{i}", "강원특별자치도 강릉시 경강로 1", 37.75 + i * 0.001, 128.90) for i in range(6)]
+        places.append(("하슬라미술관", "강원특별자치도 강릉시 강동면 율곡로 1441", 37.0159, 129.05))  # 위도 오타(약 84km)
+        places.append(("정동진역", "강원특별자치도 강릉시 강동면 정동역길 17", 37.69, 129.03))          # 같은 시의 먼 곳(약 13km)
+        far = b.far_from_district(places)
+        self.assertEqual([name for _, name, _ in far], ["하슬라미술관"])
+        self.assertGreater(far[0][0], 70)
+
+    def test_far_from_district_needs_enough_places_to_judge(self):
+        self.assertEqual(b.far_from_district([("a", "경기도 가평군 1", 37.8, 127.5), ("b", "경기도 가평군 2", 35.0, 127.5)]), [])
+
+
 class RenamedPlaceTest(unittest.TestCase):
     """같은 전화번호가 뒤 파일(인허가)에 다른 이름으로 나오면 상호가 바뀐 같은 곳이다 — 앞 장소의 이름만 바꾼다."""
 
@@ -469,6 +531,101 @@ class RenamedPlaceTest(unittest.TestCase):
         self.assertEqual("", b.phone_key(None))
         self.assertEqual("", b.phone_key("549-0275"))
 
+
+
+class DuplicateRulesTest(unittest.TestCase):
+    """같은 전화·비슷한 이름(300m), '○○동물약국' 등록명과 다른 전화, 중복 행의 빈 칸 채움, 이름 거르기."""
+
+    # 임시 폴더·빌드 실행은 RenamedPlaceTest 것을 그대로 쓴다(상속하면 그쪽 테스트까지 이 헤더로 다시 돈다)
+    setUp, tearDown, build = RenamedPlaceTest.setUp, RenamedPlaceTest.tearDown, RenamedPlaceTest.build
+
+    HEADER = ["시설명", "카테고리1", "카테고리3", "위도", "경도", "도로명주소", "전화번호", "운영시간", "휴무일",
+              "반려동물 동반 가능정보"]
+
+    @staticmethod
+    def row(name, kind="동물병원", lat=37.5, lng=127.0, phone="02-549-0275", hours="", closed="",
+            road="서울특별시 강남구 도산대로 213"):
+        return [name, "반려의료", kind, str(lat), str(lng), road, phone, hours, closed, "Y"]
+
+    def contacts(self):
+        with sqlite3.connect(self.out) as db:
+            return db.execute("SELECT name, phone, operatingTime, closedDays FROM places ORDER BY name").fetchall()
+
+    # --- 같은 전화번호 + 서로의 변형인 이름 ---
+
+    def test_same_phone_and_variant_name_within_300m_is_one_place(self):
+        # 같은 건물(30m)·상호 변경(50m) 거리 밖이지만 표기만 다른 같은 약국 (약 90m)
+        places = self.build([self.row("별담은온누리약국", "동물약국", road="서울특별시 영등포구 국회대로54길 10")],
+                            [self.row("별담은약국", "동물약국", lat=37.5008, road="서울특별시 영등포구 국회대로 54길 10, 308호")])
+        self.assertEqual(["별담은온누리약국"], [p[0] for p in places])  # 앞 파일 이름·id 유지
+
+    def test_parenthesised_spelling_with_same_phone_is_one_place(self):
+        places = self.build([self.row("바다동물병원 Bada Animal Hospital")],
+                            [self.row("바다동물병원(Bada Animal Hospital)", lat=37.5006)])
+        self.assertEqual(1, len(places))
+
+    def test_same_phone_variant_name_beyond_300m_stays_separate(self):
+        places = self.build([self.row("스마트동물병원")], [self.row("일산스마트동물메디컬센터", lat=37.5036)])
+        self.assertEqual(2, len(places))
+
+    def test_same_phone_unrelated_name_beyond_50m_stays_separate(self):
+        places = self.build([self.row("코끼리동물병원")], [self.row("아빠와동물병원", lat=37.5009)])
+        self.assertEqual(2, len(places))
+
+    def test_variant_names_both_licensed_are_still_two_places(self):
+        # 병원과 부설 센터가 둘 다 뒤 파일(인허가)에 영업 중이면 100m 떨어져 있어도 묶지 않는다
+        places = self.build([self.row("리본동물의료센터")],
+                            [self.row("리본동물의료센터"), self.row("리본동물영상센터", lat=37.5009)])
+        self.assertEqual(2, len(places))
+
+    def test_same_name_and_phone_farther_away_is_still_a_move(self):
+        # 이름까지 같으면 "이전" 규칙이 위치를 새 자리로 옮긴다(중복으로만 빼면 옛 자리가 남는다)
+        self.build([self.row("가온동물병원")],
+                   [self.row("가온동물병원", lat=37.502, road="서울특별시 강남구 압구정로 100")])
+        with sqlite3.connect(self.out) as db:
+            self.assertEqual([("가온동물병원", 37.502)], db.execute("SELECT name, lat FROM places").fetchall())
+
+    # --- '○○동물약국' 등록명 규칙 ---
+
+    def test_animal_pharmacy_alias_next_door_with_another_phone_is_another_pharmacy(self):
+        places = self.build([self.row("송도우리약국", "동물약국", phone="051-253-3062")],
+                            [self.row("한사랑동물약국", "동물약국", lat=37.50005, phone="051-243-6595")])
+        self.assertEqual(["송도우리약국", "한사랑동물약국"], [p[0] for p in places])
+
+    def test_animal_pharmacy_alias_without_a_phone_is_still_the_same_pharmacy(self):
+        for phones in (("032-111-2222", ""), ("", "032-111-2222"), ("032-111-2222", "032-111-2222")):
+            places = self.build([self.row("부평우리약국", "동물약국", phone=phones[0])],
+                                [self.row("부평동물약국", "동물약국", lat=37.50005, phone=phones[1])])
+            self.assertEqual(["부평우리약국"], [p[0] for p in places], phones)
+
+    # --- 중복으로 버리는 행의 값으로 빈 칸 채우기 ---
+
+    def test_duplicate_row_fills_blank_phone_and_hours(self):
+        self.build([self.row("상동종로약국", "동물약국", phone="")],
+                   [self.row("상동종로약국", "동물약국", lat=37.5001, phone="032-322-1944",
+                             hours="월~금 09:00~19:00", closed="매주 일요일")])
+        self.assertEqual([("상동종로약국", "032-322-1944", "월~금 09:00~19:00", "매주 일요일")], self.contacts())
+
+    def test_existing_values_are_never_overwritten(self):
+        self.build([self.row("상동종로약국", "동물약국", phone="032-555-1111", hours="매일 10:00~20:00")],
+                   [self.row("상동종로약국", "동물약국", lat=37.5001, phone="032-322-1944",
+                             hours="월~금 09:00~19:00", closed="매주 일요일")])
+        # 운영시간을 옮기지 않았으면 휴무일도 옮기지 않는다(한 벌이다 — 섞으면 서로 어긋난다)
+        self.assertEqual([("상동종로약국", "032-555-1111", "매일 10:00~20:00", None)], self.contacts())
+
+    def test_same_building_variant_fills_blanks_too(self):
+        self.build([self.row("조은약국", "동물약국", phone="")],
+                   [self.row("조은온누리약국", "동물약국", lat=37.5001, phone="02-111-2222", hours="매일 09:00~21:00")])
+        self.assertEqual([("조은약국", "02-111-2222", "매일 09:00~21:00", None)], self.contacts())
+
+    # --- 이름 거르기 ---
+
+    def test_junk_names_and_livestock_clinics_are_left_out(self):
+        places = self.build([self.row("-", "동물약국", lat=37.51), self.row("서", "동물약국", lat=37.52),
+                             self.row("당진축협동물병원", lat=37.53), self.row("강민동물병원(출장진료전문병원)", lat=37.54),
+                             self.row("현대동물병원", lat=37.55, phone="02-111-0001"),
+                             self.row("대관령 가축병원", lat=37.56, phone="02-111-0002")])
+        self.assertEqual(["대관령 가축병원", "현대동물병원"], [p[0] for p in places])
 
 
 class DistrictModernizerTest(unittest.TestCase):
