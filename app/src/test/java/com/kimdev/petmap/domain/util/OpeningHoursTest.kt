@@ -585,4 +585,68 @@ class OpeningHoursTest {
         assertEquals(true, OpeningHours.isOpenNow("토요일 10:00~20:00", null, at(29, 11)))
         assertEquals(false, OpeningHours.isOpenNow("토요일 10:00~20:00", null, at(30, 11)))
     }
+
+    // --- 양력 고정 공휴일 (2024-08-15 광복절=목, 2024-12-25 성탄절=수, 2025-01-01 신정=수) ---
+
+    private fun on(year: Int, month: Int, day: Int, hour: Int) = LocalDateTime.of(year, month, day, hour, 0)
+
+    @Test fun `양력 고정 공휴일만 공휴일로 안다`() {
+        listOf(1 to 1, 3 to 1, 5 to 5, 6 to 6, 8 to 15, 10 to 3, 10 to 9, 12 to 25).forEach { (m, d) ->
+            assertEquals("$m/$d", true, OpeningHours.isFixedHoliday(java.time.LocalDate.of(2027, m, d)))
+        }
+        assertEquals(false, OpeningHours.isFixedHoliday(java.time.LocalDate.of(2027, 8, 16)))
+        assertEquals(false, OpeningHours.isFixedHoliday(java.time.LocalDate.of(2027, 2, 7))) // 설(음력)은 모른다
+    }
+
+    @Test fun `휴무일에 법정공휴일이 있으면 평일 공휴일에 쉰다`() {
+        val ot = "월~금 09:00~18:00"
+        assertEquals(false, OpeningHours.isOpenNow(ot, "매주 일요일, 법정공휴일", on(2024, 8, 15, 11)))
+        assertEquals(true, OpeningHours.isOpenNow(ot, "매주 일요일, 법정공휴일", on(2024, 8, 16, 11)))  // 다음 날 금요일
+        assertEquals(true, OpeningHours.isOpenNow(ot, "매주 일요일", on(2024, 8, 15, 11)))              // 공휴일 언급 없음
+        assertEquals(true, OpeningHours.isOpenNow(ot, "연중무휴", on(2024, 8, 15, 11)))
+        // 시간표가 없어도 공휴일 휴무는 안다
+        assertEquals(false, OpeningHours.isOpenNow(null, "법정공휴일", on(2024, 8, 15, 11)))
+        assertEquals(false, OpeningHours.isOpenNow("24시간", "법정공휴일", on(2024, 8, 15, 11)))
+    }
+
+    @Test fun `법정공휴일 다음날 휴무는 공휴일 당일 휴무가 아니다`() {
+        assertEquals(true, OpeningHours.isOpenNow("매일 09:00~18:00", "매주 월요일, 법정공휴일 다음날", on(2024, 8, 15, 11)))
+    }
+
+    @Test fun `1월 1일 휴무 표기는 신정에만 쉰다`() {
+        val ot = "매일 09:00~18:00"
+        assertEquals(false, OpeningHours.isOpenNow(ot, "1월1일, 설, 추석 당일, 매주 월요일", on(2025, 1, 1, 11)))
+        assertEquals(true, OpeningHours.isOpenNow(ot, "1월1일, 설, 추석 당일, 매주 월요일", on(2024, 12, 25, 11)))
+        assertEquals(true, OpeningHours.isOpenNow(ot, "11월1일", on(2025, 1, 1, 11)))
+    }
+
+    @Test fun `공휴일 시간을 따로 적은 곳은 공휴일에 그 시간으로 판정한다`() {
+        val ot = "월~금 09:00~21:00, 토 09:00~18:00, 법정공휴일 10:00~14:00"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, on(2024, 8, 15, 11)))
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, on(2024, 8, 15, 16)))   // 평일이면 열었을 시각
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, on(2024, 8, 15, 9)))
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, on(2024, 8, 16, 16)))    // 평일은 그대로
+        // 휴무일에 법정공휴일이 적혀 있어도 공휴일 시간이 있으면 그 시간을 따른다
+        assertEquals(true, OpeningHours.isOpenNow(ot, "매주 일요일, 법정공휴일", on(2024, 8, 15, 11)))
+    }
+
+    @Test fun `요일과 함께 적힌 공휴일 시간 - 토~일, 법정공휴일`() {
+        val ot = "월~금 09:00~19:00, 토~일, 법정공휴일 08:30~13:30"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, on(2024, 8, 15, 9)))
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, on(2024, 8, 15, 15)))
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, on(2024, 8, 16, 15)))
+    }
+
+    @Test fun `공휴일 전날 밤 영업의 새벽 연장은 그대로 영업중`() {
+        // 8/14(수) 18:00~02:00 → 8/15 01시는 어젯밤 영업의 연장
+        assertEquals(true, OpeningHours.isOpenNow("매일 18:00~02:00", "법정공휴일", on(2024, 8, 15, 1)))
+        assertEquals(false, OpeningHours.isOpenNow("매일 18:00~02:00", "법정공휴일", on(2024, 8, 15, 20)))
+        // 공휴일 밤에 쉬었으면 다음 날 새벽 연장도 없다
+        assertEquals(false, OpeningHours.isOpenNow("매일 18:00~02:00", "법정공휴일", on(2024, 8, 16, 1)))
+    }
+
+    @Test fun `음력 공휴일은 알 수 없어 평소 요일대로 판정한다`() {
+        // 2024-09-17 추석(화)
+        assertEquals(true, OpeningHours.isOpenNow("월~금 09:00~18:00", "매주 일요일, 법정공휴일", on(2024, 9, 17, 11)))
+    }
 }

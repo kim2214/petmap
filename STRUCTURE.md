@@ -21,7 +21,7 @@ com.kimdev.petmap
 ├── domain/                       # 순수 비즈니스 (안드로이드 의존성 없음)
 │   ├── model/      Place·PetInfo·PlaceCategory·PetFilter, Region/RegionCount(지역 브라우징), GeoClusterCell(저줌 집계 셀)
 │   ├── repository/ PlaceRepository, PlaceDataUpdater (인터페이스)
-│   └── util/       Geo(거리 계산·포맷), OpeningHours(운영시간 파싱 → 영업중 판정)
+│   └── util/       Geo(거리 계산·포맷), OpeningHours(운영시간 파싱 → 영업중 판정. 양력 고정 공휴일만 내장 — 음력·대체공휴일은 평소 요일대로)
 │
 ├── data/                         # 데이터 구현 (프리빌트 Room DB + 원격 데이터 교체)
 │   ├── local/

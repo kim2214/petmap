@@ -23,6 +23,10 @@ import java.time.LocalDateTime
  *  - "매일 하절기 09:00~18:00, 동절기 09:00~17:00"  (어느 달인지 모르는 계절 표기 — 두 계절의 판정이 갈리는 시각은 판단불가)
  * 휴무일 예: "매주 일요일", "매주 토, 일", "매주 토~일", "연중무휴", "법정공휴일",
  *  "2, 4째주 일요일"·"첫째 셋째주 토요일"·"매달 마지막 주 토요일"(날짜로 판정), "격주 일요일"(판단 안 함)
+ *
+ * 공휴일: 날짜가 고정된 양력 공휴일([isFixedHoliday])에는 휴무일의 "법정공휴일"을 휴무로, 운영시간의
+ * "법정공휴일 09:00~13:00" 구간을 그날의 시간으로 읽는다. 설·추석·부처님오신날(음력)과 대체공휴일·선거일은
+ * 날짜 목록이 없어 평소 요일대로 판정한다.
  */
 object OpeningHours {
     private const val WD = "월화수목금토일" // index 0..6 = 월(Mon)..일(Sun)
@@ -50,6 +54,25 @@ object OpeningHours {
     private val CLOSED_KEYWORDS = listOf("휴무", "휴진", "휴관", "휴업", "정기휴일")
 
     private const val DAY_MINUTES = 24 * 60
+
+    private const val HOLIDAY = "공휴일"
+
+    // 해마다 같은 날인 양력 공휴일 (월, 일): 신정·삼일절·어린이날·현충일·광복절·개천절·한글날·성탄절
+    private val FIXED_HOLIDAYS = setOf(1 to 1, 3 to 1, 5 to 5, 6 to 6, 8 to 15, 10 to 3, 10 to 9, 12 to 25)
+
+    /** 날짜가 고정된 양력 공휴일인가. 음력 공휴일·대체공휴일·선거일은 알 수 없어 false. */
+    fun isFixedHoliday(date: LocalDate): Boolean = (date.monthValue to date.dayOfMonth) in FIXED_HOLIDAYS
+
+    // "법정공휴일 다음날" 은 공휴일 당일 휴무가 아니다
+    private val HOLIDAY_NEXT_DAY = Regex("""공휴일\s*(?:다음\s*날|익일)""")
+    private val NEW_YEARS_DAY = Regex("""(?<!\d)1\s*월\s*1\s*일|신정""")
+
+    /** 휴무일 원문이 공휴일([date])에 쉰다고 적었는가 — "법정공휴일", 1월 1일이면 "1월1일"·"신정" 도 */
+    private fun closedOnHoliday(closedDays: String?, date: LocalDate): Boolean {
+        if (closedDays.isNullOrBlank() || closedDays.contains("무휴")) return false
+        if (closedDays.replace(HOLIDAY_NEXT_DAY, "").contains(HOLIDAY)) return true
+        return date.monthValue == 1 && date.dayOfMonth == 1 && NEW_YEARS_DAY.containsMatchIn(closedDays)
+    }
 
     // 요일 표기 한 덩어리: "월", "토~일", "월·수", "화요일", "매일", "법정공휴일"
     private const val DAY_TOKEN =
@@ -325,23 +348,34 @@ object OpeningHours {
     /** true=영업중, false=영업종료/휴무, null=정보없음·판단불가 */
     fun isOpenNow(operatingTime: String?, closedDays: String?, now: LocalDateTime): Boolean? {
         val date = now.toLocalDate()
-        val today = date.dayOfWeek.value - 1 // 월=0 .. 6=일
-        val yesterday = (today + 6) % 7
         val rules = closedRules(closedDays)
-        val closedToday = rules.any { it.closesOn(date) }
+        val holidayToday = isFixedHoliday(date)
 
-        if (operatingTime.isNullOrBlank()) return if (closedToday) false else null
-        if (!TIME.containsMatchIn(operatingTime)) {
+        if (operatingTime.isNullOrBlank() || !TIME.containsMatchIn(operatingTime)) {
+            val closedToday = rules.any { it.closesOn(date) } || (holidayToday && closedOnHoliday(closedDays, date))
             if (closedToday) return false
+            if (operatingTime.isNullOrBlank()) return null
             return if (ALWAYS_OPEN.any { operatingTime.contains(it) }) true else null
         }
 
         val nowMin = now.hour * 60 + now.minute
         val segments = parseSegments(operatingTime)
+        // 공휴일 시간을 따로 적은 곳("법정공휴일 09:00~13:00")은 공휴일에 그 구간만 본다
+        val holidaySegments = segments.filter { it.days.contains(HOLIDAY) }
 
-        val closedYesterday = rules.any { it.closesOn(date.minusDays(1)) }
-        val todays = scenarios(segments, today, date.monthValue)
-        val yesterdays = scenarios(segments, yesterday, date.minusDays(1).monthValue)
+        fun scenariosOn(day: LocalDate): List<List<Segment>> =
+            if (isFixedHoliday(day) && holidaySegments.isNotEmpty()) listOf(holidaySegments)
+            else scenarios(segments, day.dayOfWeek.value - 1, day.monthValue) // 월=0 .. 6=일
+
+        // 공휴일 시간을 적어 둔 곳은 휴무일의 "법정공휴일"보다 그 시간을 따른다(더 구체적인 정보)
+        fun closedOn(day: LocalDate): Boolean = rules.any { it.closesOn(day) } ||
+            (isFixedHoliday(day) && holidaySegments.isEmpty() && closedOnHoliday(closedDays, day))
+
+        val yesterdayDate = date.minusDays(1)
+        val closedToday = closedOn(date)
+        val closedYesterday = closedOn(yesterdayDate)
+        val todays = scenariosOn(date)
+        val yesterdays = scenariosOn(yesterdayDate)
         // 계절 조합이 여럿이면(달을 모르는 "하절기/동절기") 모두 같은 답일 때만 답한다
         val verdicts = todays.indices.map { i ->
             openIn(todays[i], yesterdays.getOrElse(i) { yesterdays.last() }, nowMin, closedToday, closedYesterday)
