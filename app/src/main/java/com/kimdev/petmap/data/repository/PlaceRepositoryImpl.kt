@@ -59,6 +59,9 @@ class PlaceRepositoryImpl @Inject constructor(
 
     @Volatile
     private var favoritesRestored = false
+    /** 미러 읽기가 실패해 복원을 미뤘다 — 다음 복원은 DB 가 비어 있지 않아도 미러와 합친다. */
+    @Volatile
+    private var restoreRetry = false
     private val restoreMutex = Mutex()
 
     /** 즐겨찾기 DB 변경 + 미러 기록을 한 단위로 묶는 락 ([writeFavorites]) */
@@ -147,9 +150,18 @@ class PlaceRepositoryImpl @Inject constructor(
         restoreMutex.withLock {
             if (favoritesRestored) return
             withContext(ioDispatcher) {
-                if (favoriteDao.count() == 0) {
-                    val mirrored = favoriteBackup.read()
-                    if (mirrored.isNotEmpty()) favoriteDao.insertAll(mirrored)
+                if (restoreRetry || favoriteDao.count() == 0) {
+                    val mirrored = try {
+                        favoriteBackup.read()
+                    } catch (e: java.io.IOException) {
+                        // 미러를 읽지 못했다(일시적인 IO 오류) — 다음 호출에서 다시 읽는다. 그 사이 즐겨찾기가
+                        // 추가돼 DB 가 비어 있지 않아도 복원하도록 표시해 둔다.
+                        restoreRetry = true
+                        throw e
+                    }
+                    val have = if (restoreRetry) favoriteDao.getAll().mapTo(HashSet()) { it.id } else emptySet()
+                    val missing = mirrored.filter { it.id !in have }
+                    if (missing.isNotEmpty()) favoriteDao.insertAll(missing)
                 }
             }
             favoritesRestored = true
@@ -367,6 +379,7 @@ class PlaceRepositoryImpl @Inject constructor(
         // SQL 정렬은 근사(cos 보정)로 top-N 을 뽑고, 표시 순서는 정확한 거리로 다시 정렬한다.
         return rows.map { it.toDomain().copy(distanceMeters = distanceMeters(userLat, userLng, it.lat, it.lng)) }
             .sortedBy { it.distanceMeters ?: Double.MAX_VALUE }
+            .withinRadius(radiusKm)
     }
 
     /**
@@ -563,12 +576,17 @@ class PlaceRepositoryImpl @Inject constructor(
     private suspend fun <T> writeFavorites(block: suspend () -> T): T =
         withContext(NonCancellable) {
             favoriteMutex.withLock {
-                runCatching { restoreFavoritesIfNeeded() }
+                val restored = runCatching { restoreFavoritesIfNeeded() }
                     .onFailure { Log.w(TAG, "즐겨찾기 미러 복원 실패", it) }
+                    .isSuccess
                 val result = block()
-                runCatching {
-                    withContext(ioDispatcher) { favoriteBackup.write(favoriteDao.getAll()) }
-                }.onFailure { Log.w(TAG, "즐겨찾기 미러 기록 실패", it) }
+                // 복원을 못 했으면 미러에 아직 DB 에 없는 기록이 남아 있을 수 있다 → 덮어쓰지 않고 둔다
+                // (다음 변경 때 복원한 뒤 함께 기록한다).
+                if (restored) {
+                    runCatching {
+                        withContext(ioDispatcher) { favoriteBackup.write(favoriteDao.getAll()) }
+                    }.onFailure { Log.w(TAG, "즐겨찾기 미러 기록 실패", it) }
+                }
                 result
             }
         }
@@ -587,3 +605,14 @@ fun List<Place>.withFavorites(favoriteIds: Set<String>): List<Place> =
 private val OPEN_24H_SQL_QUALIFIED = OPEN_24H_SQL
     .replace("operatingTime", "places.operatingTime")
     .replace("name LIKE", "places.name LIKE")
+
+/**
+ * 가까운 순으로 정렬된 목록에서 [radiusKm] 밖을 잘라낸다(null 이면 그대로). SQL 은 위경도 박스로 거르므로
+ * 모서리 쪽은 반경의 약 1.4배까지 딸려 온다 — "내 주변 30km" 에 42km 떨어진 곳이 나오지 않게 한다.
+ * 잘리는 것은 정렬상 맨 뒤뿐이라 "더 보기" 판단(받은 개수 < 요청 개수 = 끝)과도 어긋나지 않는다.
+ */
+internal fun List<Place>.withinRadius(radiusKm: Double?): List<Place> {
+    if (radiusKm == null) return this
+    val limit = radiusKm * 1000
+    return filter { (it.distanceMeters ?: 0.0) <= limit }
+}

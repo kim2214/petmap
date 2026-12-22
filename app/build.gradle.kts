@@ -53,6 +53,10 @@ android {
         // AdMob: 디버그 빌드는 Google 공식 테스트 ID 사용(아래 release 에서 실제 ID 로 덮어씀).
         // ID 는 APK 에 포함되어 비밀이 아니므로 하드코딩한다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
+        // Firebase 수집은 스토어 빌드(release)에서만 켠다. 디버그 실행·계측 테스트·프로필 생성 빌드의 크래시와
+        // 이벤트가 운영 통계에 섞이지 않게 기본은 끔.
+        manifestPlaceholders["crashlyticsCollection"] = "false"
+        manifestPlaceholders["analyticsDeactivated"] = "true"
         buildConfigField(
             "String", "ADMOB_BANNER_UNIT_ID",
             "\"ca-app-pub-3940256099942544/6300978111\"",
@@ -80,6 +84,8 @@ android {
             )
             // 릴리스 빌드만 실제 AdMob ID 사용
             manifestPlaceholders["admobAppId"] = "ca-app-pub-1641853512361199~7767904833"
+            manifestPlaceholders["crashlyticsCollection"] = "true"
+            manifestPlaceholders["analyticsDeactivated"] = "false"
             buildConfigField(
                 "String", "ADMOB_BANNER_UNIT_ID",
                 "\"ca-app-pub-1641853512361199/6256079867\"",
@@ -133,15 +139,20 @@ android {
     }
 }
 
-// Baseline Profile 플러그인이 만드는 nonMinifiedRelease(프로필 생성용, release 에서 initWith) 는
-// 실제 AdMob ID 를 물려받는다. 에뮬레이터에서 실제 광고를 요청하지 않도록 테스트 ID 로 되돌린다.
+// Baseline Profile 플러그인이 만드는 nonMinifiedRelease(프로필 생성용)·benchmarkRelease(매크로벤치마크용)는
+// release 에서 initWith 해 실제 AdMob ID 와 Firebase 수집 설정을 물려받는다. 에뮬레이터에서 실제 광고를 요청하거나
+// 운영 통계에 섞이지 않도록 테스트 ID·수집 끔으로 되돌린다.
 androidComponents {
-    onVariants(selector().withBuildType("nonMinifiedRelease")) { variant ->
-        variant.manifestPlaceholders.put("admobAppId", "ca-app-pub-3940256099942544~3347511713")
-        variant.buildConfigFields?.put(
-            "ADMOB_BANNER_UNIT_ID",
-            com.android.build.api.variant.BuildConfigField("String", "\"ca-app-pub-3940256099942544/6300978111\"", null),
-        )
+    for (buildType in listOf("nonMinifiedRelease", "benchmarkRelease")) {
+        onVariants(selector().withBuildType(buildType)) { variant ->
+            variant.manifestPlaceholders.put("admobAppId", "ca-app-pub-3940256099942544~3347511713")
+            variant.manifestPlaceholders.put("crashlyticsCollection", "false")
+            variant.manifestPlaceholders.put("analyticsDeactivated", "true")
+            variant.buildConfigFields?.put(
+                "ADMOB_BANNER_UNIT_ID",
+                com.android.build.api.variant.BuildConfigField("String", "\"ca-app-pub-3940256099942544/6300978111\"", null),
+            )
+        }
     }
 }
 

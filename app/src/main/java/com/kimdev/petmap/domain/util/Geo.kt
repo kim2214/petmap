@@ -18,6 +18,8 @@ fun distanceMeters(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Doub
 }
 
 /** 거리(m)를 사람이 읽기 좋은 문자열로. 1km 미만은 m, 그 이상은 소수 첫째자리 km. */
-fun formatDistance(meters: Double): String =
-    if (meters < 1000) "${meters.roundToInt()}m"
-    else "${(meters / 100).roundToInt() / 10.0}km"
+fun formatDistance(meters: Double): String {
+    // 반올림한 값으로 나눈다 — 999.6m 가 "1000m" 가 아니라 "1.0km" 로 나오게.
+    val rounded = meters.roundToInt()
+    return if (rounded < 1000) "${rounded}m" else "${(meters / 100).roundToInt() / 10.0}km"
+}

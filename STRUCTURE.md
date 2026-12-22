@@ -12,7 +12,7 @@ com.kimdev.petmap
 │
 ├── core/                         # 공통/인프라
 │   ├── ads/       AdsConsent (UMP 동의 → AdMob 초기화)
-│   ├── common/    Constants(지도 기본 카메라), Dispatchers(@IoDispatcher/@DefaultDispatcher), TabReselectBus(하단탭 재선택)
+│   ├── common/    Constants(지도 기본 카메라·원격 데이터 URL), Dispatchers(@IoDispatcher/@DefaultDispatcher), TabReselectBus(하단탭 재선택)
 │   ├── location/  LocationProvider (FusedLocation 래퍼)
 │   ├── review/    InAppReview (길찾기·공유 같은 긍정 시그널이 쌓인 뒤 Play 인앱 리뷰)
 │   ├── update/    InAppUpdate (Play 인앱 업데이트 — 유연 방식)
@@ -28,6 +28,7 @@ com.kimdev.petmap
 │   │   ├── PetMapDatabase        # Room. exportSchema=true → app/schemas/ 에 JSON 커밋
 │   │   ├── FavoriteBackup        # 즐겨찾기 미러(JSON, Auto Backup 대상) + 구버전 DB 즐겨찾기 보존
 │   │   ├── PlaceFts              # FTS4 유니그램 색인 생성/질의 변환
+│   │   ├── DbFlow                # DB 를 못 여는 동안 Room Flow 가 죽지 않게 빈 값 + 백오프 재구독
 │   │   ├── SamePlaceMatcher      # 끊긴 옛 장소 id → 지금 데이터의 같은 장소(이름·150m) 찾기
 │   │   ├── RecentSearchStore     # 최근 검색어 (SharedPreferences)
 │   │   ├── RecentPlaceStore      # 최근 본 장소 (SharedPreferences)
@@ -47,16 +48,16 @@ com.kimdev.petmap
 │
 └── ui/
     ├── navigation/ Destinations(Routes·TopLevelDestination), PetMapNavHost
-    ├── map/        MapScreen·MapViewModel·Clustering(그리드 클러스터링)·MarkerIcons(핀 렌더링)
+    ├── map/        MapScreen·MapViewModel·Clustering(그리드 클러스터링)·MarkerIcons(핀 렌더링)·ClusterIconCache·CameraMoves(카메라 이동 판단)
     ├── list/       ListScreen·ListViewModel     (검색/필터/정렬 목록)
     ├── favorite/   FavoriteScreen·FavoriteViewModel (즐겨찾기 + 실행취소)
     ├── detail/     DetailScreen·DetailViewModel (상세 + 미니맵 + 액션)
     ├── settings/   SettingsScreen·SettingsViewModel(테마), LicensesScreen(오픈소스 고지)
     ├── onboarding/ OnboardingScreen (최초 실행 + 설정에서 다시 보기)
     ├── components/ BannerAd, CategoryFilterRow, CategoryVisuals, EmptyState, PetWeightDialog(체중 입력, 설정·칩 공용), RegionSheet(시/도→시/군/구 선택),
-│   │              TabScreenScaffold(목록·즐겨찾기 공통 골격), PetFilterChips, LocationPermission(ui/common)
+    │               TabScreenScaffold(목록·즐겨찾기 공통 골격), PetFilterChips,
     │               LocationSettingsDialog, PlaceCard, PlacePreviewSheet, SearchTextField
-    ├── common/     SavedFilters (SavedStateHandle 필터 직렬화)
+    ├── common/     SavedFilters(SavedStateHandle 필터 직렬화), LocationPermission(위치 권한 요청 상태머신), OpenNow(영업 중·오늘 요일 — 분 단위 갱신)
     └── theme/      Color, Theme, Type
 ```
 

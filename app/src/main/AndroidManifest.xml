@@ -40,6 +40,15 @@
 
         <!-- 네이버 지도 Client ID. 값은 local.properties 의 naver.map.clientId 에서 주입됨.
              구버전 SDK는 com.naver.maps.map.CLIENT_ID 를 사용하므로 SDK 버전에 맞게 키 이름을 조정하세요. -->
+        <!-- Firebase 수집 스위치. 값은 app/build.gradle.kts 가 빌드 타입별로 넣는다(release 만 수집).
+             google-services.json 이 없어 Firebase 가 빠진 빌드에서는 읽는 쪽이 없어 무해하다. -->
+        <meta-data
+            android:name="firebase_crashlytics_collection_enabled"
+            android:value="${crashlyticsCollection}" />
+        <meta-data
+            android:name="firebase_analytics_collection_deactivated"
+            android:value="${analyticsDeactivated}" />
+
         <meta-data
             android:name="com.naver.maps.map.NCP_KEY_ID"
             android:value="${naverMapClientId}" />
@@ -49,6 +58,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.PetMap.Starting">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

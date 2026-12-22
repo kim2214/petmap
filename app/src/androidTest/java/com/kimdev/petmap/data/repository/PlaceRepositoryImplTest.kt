@@ -214,6 +214,29 @@ class PlaceRepositoryImplTest {
     }
 
     @Test
+    fun toggleFavorite_whenMirrorUnreadable_keepsMirrorAndRestoresLater() = runBlocking {
+        // 미러 자리에 디렉터리 = 읽기 IO 오류 대역. 복원을 못 한 채 미러를 덮으면 그 안의 기록이 사라진다.
+        mirrorFile.mkdir()
+        db.insertPlace("p1")
+        db.insertPlace("p2")
+
+        repo.toggleFavorite(repo.getPlace("p1")!!)
+
+        assertEquals(setOf("p1"), repo.observeFavoriteIds().first())
+        assertTrue("읽지 못한 미러는 건드리지 않는다", mirrorFile.isDirectory)
+
+        // 오류가 풀렸다: 미러에는 DB 에 아직 없는 1건이 있다
+        mirrorFile.delete()
+        backup.write(listOf(FavoriteEntity("m1", "미러1", "CAFE", "서울 1", 37.5, 127.0, null, memo = "메모1", addedAt = 10L)))
+
+        repo.toggleFavorite(repo.getPlace("p2")!!)
+
+        // DB 가 비어 있지 않아도 미러와 합친 뒤 기록한다
+        assertEquals(setOf("m1", "p1", "p2"), repo.observeFavoriteIds().first())
+        assertEquals(setOf("m1", "p1", "p2"), backup.read().map { it.id }.toSet())
+    }
+
+    @Test
     fun toggleFavorite_restoresMirrorBeforeWriting() = runBlocking {
         // 딥링크 콜드스타트: ensureSeeded 없이 상세에서 바로 토글하는 경로.
         // 미러(백업 복원·버전 업 직후)에 2건이 있고 DB favorites 는 비어 있다.

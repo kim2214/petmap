@@ -122,6 +122,39 @@ class LocationPermissionControllerTest {
     }
 
     @Test
+    fun doubleTapBeforeDialogAppears_asksSystemOnce() {
+        // 겹친 요청에 시스템은 곧바로 "거부"를 돌려준다 → 영구 거부로 읽혀 진짜 창 뒤에 설정 안내가 뜬다
+        asked = true
+
+        assertTrue(controller.request())
+        assertTrue(controller.request()) // 결과를 기다리는 중 — 다시 묻지 않지만 결과는 온다
+
+        assertEquals(1, state.launches)
+        systemAnswers(granted = true)
+        assertEquals(0, settingsDialogs)
+    }
+
+    @Test
+    fun afterResult_canAskAgain() {
+        asked = true
+        controller.request()
+        systemAnswers(granted = false, rationaleAfter = true)
+
+        assertTrue(controller.request())
+
+        assertEquals(2, state.launches)
+    }
+
+    @Test
+    fun tapWhileFirstEntryRequestIsShowing_doesNotAskAgain() {
+        assertTrue(controller.requestOnFirstEntry())
+
+        assertTrue(controller.request())
+
+        assertEquals(1, state.launches)
+    }
+
+    @Test
     fun requestOnFirstEntry_asksOnce_andNeverShowsSettingsDialog() {
         assertTrue(controller.requestOnFirstEntry())
         systemAnswers(granted = false, rationaleAfter = true)

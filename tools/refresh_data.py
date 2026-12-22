@@ -62,10 +62,9 @@ PRIMARY = {
 MAX_TOTAL_DROP = 0.02      # 전체 장소가 이보다 많이 줄면 멈춘다
 MAX_CATEGORY_DROP = 0.05   # 100곳 이상인 카테고리가 이보다 많이 줄면 멈춘다
 MAX_FIELD_DROP = 0.05      # 한 카테고리에서 100곳 이상 채워져 있던 항목(전화·운영시간 …)이 이보다 많이 비면 멈춘다
-MAX_SOURCE_DROP = 0.02     # 인허가 원본 행 수가 직전 원본보다 이만큼 넘게 줄면 잘린 다운로드로 본다
 # 인허가 원본에서 변환·폐업 판정이 읽는 열. 이름이 바뀌면 r.get 이 조용히 빈 값을 돌려주므로 미리 확인한다.
-SOURCE_HEADERS = ("관리번호", "사업장명", "영업상태명", "폐업일자", "도로명주소", "지번주소", "전화번호",
-                  "좌표정보(X)", "좌표정보(Y)", "최종수정시점")
+MAX_SOURCE_DROP = lo.MAX_SOURCE_DROP   # 인허가 원본 행 수가 직전 원본보다 이만큼 넘게 줄면 잘린 다운로드로 본다
+SOURCE_HEADERS = lo.SOURCE_HEADERS
 
 
 def run(*cmd):
@@ -154,17 +153,7 @@ def resolve_data_version(requested, today, asset, published):
     return date, revision, "\n  ".join(notes) or None
 
 
-def source_problem(new_path, old_path):
-    """새로 받은 인허가 원본을 써도 되는지 본다. → (문제 문구 | None, --force 로 넘길 수 있는지)"""
-    rows = lo.read_source(new_path)
-    missing = [h for h in SOURCE_HEADERS if not rows or h not in rows[0]]
-    if missing:
-        return f"필요한 열이 없다({', '.join(missing)}) — 원본 형식이 바뀐 듯", False
-    if os.path.exists(old_path):
-        before = len(lo.read_source(old_path))
-        if before and (before - len(rows)) / before > MAX_SOURCE_DROP:
-            return f"행이 {before:,} → {len(rows):,}건으로 줄었다 — 다운로드가 잘린 듯", True
-    return None, False
+source_problem = lo.source_problem
 
 
 def compare(old_path, new_path):

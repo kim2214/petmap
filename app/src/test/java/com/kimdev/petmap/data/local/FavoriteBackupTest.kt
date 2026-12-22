@@ -112,4 +112,16 @@ class FavoriteBackupTest {
         assertTrue("어느 스냅샷과도 일치하지 않음: ${read.map { it.id }}", read in snapshots)
         assertFalse(File(dir, "favorites_backup.json.tmp").exists())
     }
+
+    @Test
+    fun `읽기 실패는 손상으로 보지 않는다 - 예외로 알리고 파일을 옮기지 않는다`() {
+        // 파일 자리에 디렉터리가 있으면 readText 가 IOException 을 낸다(일시적인 IO 오류 대역)
+        file.mkdir()
+
+        val error = runCatching { backup.read() }.exceptionOrNull()
+
+        assertTrue("error=$error", error is java.io.IOException)
+        assertTrue("원본이 그대로 있어야 한다", file.exists())
+        assertFalse(File(dir, "favorites_backup.json.corrupt").exists())
+    }
 }

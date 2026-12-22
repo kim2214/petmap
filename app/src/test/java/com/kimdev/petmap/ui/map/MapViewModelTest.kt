@@ -834,6 +834,113 @@ class MapViewModelTest {
         assertEquals(Constants.DEFAULT_LAT to Constants.DEFAULT_LNG, repo.lastBoundsCenter)
     }
 
+    // --- 늦게 도착한 "내 위치로 이동" ---
+
+    @Test
+    fun `위치를 기다리는 사이 검색했으면 뒤늦게 내 위치로 날아가지 않는다`() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.dataset = listOf(testPlace("a", name = "행복카페"))
+        locationProvider.location = com.kimdev.petmap.core.location.UserLocation(35.1, 129.0)
+        val vm = viewModel()
+        advanceUntilIdle()
+        val received = mutableListOf<MapEvent>()
+        val job = launch { vm.events.toList(received) }
+        locationProvider.delayMs = 5_000
+
+        vm.moveToCurrentLocationOnce()
+        testScheduler.advanceTimeBy(1_000)
+        vm.submitSearch("행복")
+        advanceUntilIdle()
+
+        assertTrue(received.filterIsInstance<MapEvent.MoveToLocation>().isEmpty())
+        assertEquals("행복", vm.uiState.value.searchMarkers?.query)
+        // 위치는 얻었으니 거리 표시에는 쓰고, 첫 이동은 끝난 것으로 본다
+        assertEquals(35.1, vm.userLocation.value?.lat)
+        vm.moveToCurrentLocationOnce()
+        advanceUntilIdle()
+        assertTrue(received.filterIsInstance<MapEvent.MoveToLocation>().isEmpty())
+        job.cancel()
+    }
+
+    @Test
+    fun `위치를 기다리는 동안 다시 불려도 이동은 한 번만 보낸다`() = runTest(mainDispatcherRule.testDispatcher) {
+        locationProvider.location = com.kimdev.petmap.core.location.UserLocation(35.1, 129.0)
+        val vm = viewModel()
+        advanceUntilIdle()
+        val received = mutableListOf<MapEvent>()
+        val job = launch { vm.events.toList(received) }
+        locationProvider.delayMs = 5_000
+
+        vm.moveToCurrentLocationOnce()
+        testScheduler.advanceTimeBy(1_000)
+        vm.moveToCurrentLocationOnce() // 회전·탭 전환으로 화면이 다시 들어왔다
+        advanceUntilIdle()
+
+        assertEquals(1, received.filterIsInstance<MapEvent.MoveToLocation>().size)
+        job.cancel()
+    }
+
+    // --- 프로세스 재생성 뒤 검색 마커·미리보기 복원 ---
+
+    @Test
+    fun `프로세스 재생성 뒤에도 검색 마커 모드가 이어진다 - 카메라는 맞추지 않는다`() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.dataset = listOf(testPlace("a", name = "행복카페"), testPlace("b", name = "다른곳"))
+        val saved = SavedStateHandle()
+        val vm = viewModel(saved)
+        advanceUntilIdle()
+        vm.onSearchQueryChange("행복")
+        vm.submitSearch("행복")
+        advanceUntilIdle()
+
+        val restored = viewModel(saved)
+        val received = mutableListOf<MapEvent>()
+        val job = launch { restored.events.toList(received) }
+        advanceUntilIdle()
+
+        assertEquals("행복", restored.uiState.value.searchMarkers?.query)
+        assertEquals("행복", restored.uiState.value.searchQuery)
+        assertEquals(1, restored.uiState.value.searchMarkers?.count)
+        assertTrue("화면이 복원한 카메라를 옮기지 않는다", received.filterIsInstance<MapEvent.FitPlaces>().isEmpty())
+        job.cancel()
+    }
+
+    @Test
+    fun `검색을 지운 뒤 재생성하면 마커 모드로 돌아가지 않는다`() = runTest(mainDispatcherRule.testDispatcher) {
+        repo.dataset = listOf(testPlace("a", name = "행복카페"))
+        val saved = SavedStateHandle()
+        val vm = viewModel(saved)
+        advanceUntilIdle()
+        vm.submitSearch("행복")
+        advanceUntilIdle()
+        vm.clearSearch()
+        advanceUntilIdle()
+
+        val restored = viewModel(saved)
+        advanceUntilIdle()
+
+        assertNull(restored.uiState.value.searchMarkers)
+        assertEquals("", restored.uiState.value.searchQuery)
+    }
+
+    @Test
+    fun `프로세스 재생성 뒤 열려 있던 미리보기 시트가 다시 열린다`() = runTest(mainDispatcherRule.testDispatcher) {
+        val place = testPlace("a", name = "행복카페")
+        repo.dataset = listOf(place)
+        val saved = SavedStateHandle()
+        val vm = viewModel(saved)
+        advanceUntilIdle()
+        vm.showPreview(place)
+
+        val restored = viewModel(saved)
+        advanceUntilIdle()
+        assertEquals("a", restored.previewPlace.value?.id)
+
+        // 닫은 시트는 다시 열리지 않는다
+        restored.showPreview(null)
+        val again = viewModel(saved)
+        advanceUntilIdle()
+        assertNull(again.previewPlace.value)
+    }
+
     // --- '영업 중' 결과의 시간 경과 갱신 ---
 
     @Test

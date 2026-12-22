@@ -17,6 +17,15 @@ import java.time.temporal.ChronoUnit
  */
 @Composable
 fun rememberIsOpenNow(operatingTime: String?, closedDays: String?): Boolean? {
+    val nowMinute = rememberNowMinute()
+    return remember(operatingTime, closedDays, nowMinute) {
+        OpeningHours.isOpenNow(operatingTime, closedDays, nowMinute)
+    }
+}
+
+/** 지금 시각(분 단위). 분이 바뀔 때마다 새 값으로 재구성한다. */
+@Composable
+private fun rememberNowMinute(): LocalDateTime {
     var nowMinute by remember { mutableStateOf(LocalDateTime.now().truncatedTo(ChronoUnit.MINUTES)) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -25,7 +34,14 @@ fun rememberIsOpenNow(operatingTime: String?, closedDays: String?): Boolean? {
             nowMinute = LocalDateTime.now().truncatedTo(ChronoUnit.MINUTES)
         }
     }
-    return remember(operatingTime, closedDays, nowMinute) {
-        OpeningHours.isOpenNow(operatingTime, closedDays, nowMinute)
-    }
+    return nowMinute
 }
+
+/**
+ * 오늘 요일(0=월 .. 6=일). 화면을 켜 둔 채 자정을 넘기면 바뀐다 — 한 번만 계산해 두면 요일별 영업시간 표가
+ * 어제 요일을 "오늘"로 강조한 채 남는다.
+ */
+@Composable
+fun rememberTodayIndex(): Int = todayIndex(rememberNowMinute())
+
+internal fun todayIndex(now: LocalDateTime): Int = now.dayOfWeek.value - 1

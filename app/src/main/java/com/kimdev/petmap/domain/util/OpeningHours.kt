@@ -61,6 +61,12 @@ object OpeningHours {
         """(?<=\d:\d{2})[\s.;/·]+(?=""" + DAY_TOKEN + """\s*(?:\d{1,2}:\d{2}|휴무|휴진|휴관|휴업|정기휴일|변동))"""
     )
 
+    // 닫는 시각만 괄호로 덧붙인 요일: "월~금 09:00~19:00(토 17:00)" = 토요일은 같은 시각에 열어 17:00 에 닫는다.
+    // 그대로 두면 "토 17:00" 이 시간 범위가 아니라 버려져 토요일이 쉬는 날이 된다 → "…, 토 09:00~17:00" 으로 풀어 읽는다.
+    private val PAREN_DAY_CLOSE = Regex(
+        """(\d{1,2}:\d{2})(\s*[~\-]\s*\d{1,2}:\d{2})\s*\(\s*(""" + DAY_TOKEN + """)\s*(\d{1,2}:\d{2})\s*\)"""
+    )
+
     // 쉼표 없이 이어진 계절 구간의 경계: "하절기 09:30~20:00 동절기 09:30~19:00", "11~3월 08:30~18:00 4~10월 08:30~18:30"
     private val SEASON_BOUNDARY = Regex(
         """(?<=\d:\d{2})\s+(?=(?:하절기|동절기|하계|동계|여름|겨울|성수기|비수기|\d{1,2}\s*월?\s*~\s*\d{1,2}\s*월))"""
@@ -183,7 +189,14 @@ object OpeningHours {
         }
 
     private fun parseSegments(operatingTime: String): List<Segment> {
-        val pieces = operatingTime.split(",").flatMap { it.split(RUN_ON_BOUNDARY) }.flatMap { it.split(SEASON_BOUNDARY) }
+        val expanded = PAREN_DAY_CLOSE.replace(operatingTime) { m ->
+            val (open, rest, day, close) = m.destructured
+            "$open$rest, $day $open~$close"
+        }
+        val pieces = expanded.split(",").flatMap { it.split(RUN_ON_BOUNDARY) }.flatMap { it.split(SEASON_BOUNDARY) }
+            // 끝에 붙은 쉼표·겹친 쉼표가 만든 빈 조각 — 두면 "요일 표기 없음 = 매일" 인 시간 없는 구간이 되어
+            // 쉬는 날이 "영업 종료"가 아니라 "정보 없음"으로 나온다
+            .filter { it.isNotBlank() }
         val segs = pieces.map { seg ->
             val open = operatingPart(seg)
             val openMatches = TIME.findAll(open).toList()
@@ -467,11 +480,20 @@ object OpeningHours {
         return dayLetters(s).isNotEmpty()
     }
 
-    /** 시간 표기 앞의 요일 문자들 (시간이 없으면 세그먼트 전체에서) */
+    private val HANGUL_WORD = Regex("""[가-힣]+""")
+
+    /**
+     * 시간 표기 앞의 요일 문자들 (시간이 없으면 세그먼트 전체에서).
+     * 요일 글자로만 된 낱말("월", "월수금", "토요일")만 센다 — "일반진료 10:00~20:00" 의 '일'을 일요일로 읽으면
+     * 월~토가 쉬는 날이 된다.
+     */
     private fun dayLetters(s: String): String {
         val digitIdx = s.indexOfFirst { it.isDigit() }
         val dayPart = if (digitIdx >= 0) s.substring(0, digitIdx) else s
-        return dayPart.filter { it in WD }
+        return HANGUL_WORD.findAll(dayPart)
+            .map { it.value.replace("요일", "") }
+            .filter { word -> word.isNotEmpty() && word.all { it in WD } }
+            .joinToString("")
     }
 
     private fun segmentAppliesToDay(seg: String, day: Int): Boolean {

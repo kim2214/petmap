@@ -78,7 +78,7 @@ class FavoriteBackup internal constructor(private val file: File) {
     }
 
     /**
-     * 미러를 읽는다. 파일이 없으면 빈 목록.
+     * 미러를 읽는다. 파일이 없으면 빈 목록. 파일을 읽지 못하면 [java.io.IOException].
      *
      * 손상(잘린 JSON 등)이면 빈 목록을 돌려주되 원본을 [CORRUPT_NAME] 으로 옮겨 둔다. 그대로 두면 복원이
      * 건너뛰어진 뒤 다음 즐겨찾기 변경이 미러를 현재 DB 내용(대개 0~1건)으로 덮어 원래 기록이 영영 사라진다.
@@ -86,8 +86,11 @@ class FavoriteBackup internal constructor(private val file: File) {
     @Synchronized
     fun read(): List<FavoriteEntity> {
         if (!file.exists()) return emptyList()
+        // 읽기 자체가 실패(일시적인 IO 오류)한 것은 손상이 아니다 — 파일을 그대로 두고 예외로 알려
+        // 다음 호출에서 다시 읽게 한다. 내용을 읽었는데 해석이 안 될 때만 손상으로 본다.
+        val text = file.readText()
         return runCatching {
-            val array = JSONArray(file.readText())
+            val array = JSONArray(text)
             buildList {
                 for (i in 0 until array.length()) {
                     val o = array.getJSONObject(i)

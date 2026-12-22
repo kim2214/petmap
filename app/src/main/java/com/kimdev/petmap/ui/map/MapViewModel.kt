@@ -166,6 +166,8 @@ class MapViewModel @Inject constructor(
     /** 미리보기 시트 열기(null 이면 닫기) */
     fun showPreview(place: Place?) {
         _previewPlace.value = place
+        // 길찾기·전화로 나갔다 프로세스가 재생성돼도 보던 장소의 시트가 다시 열리게 한다
+        savedStateHandle[KEY_PREVIEW] = place?.id
     }
 
     /** 클러스터 목록 시트 열기(null 이면 닫기) */
@@ -222,6 +224,12 @@ class MapViewModel @Inject constructor(
     private val focusPlaceId: String? = savedStateHandle[Routes.MAP_ARG_FOCUS]
     private val focusRequested: Boolean get() = focusPlaceId != null
     private var initialFocusHandled = false
+    // 첫 진입 현재 위치 조회 잡. 위치를 기다리는 동안(최대 8초) 화면이 다시 들어와도(회전·탭 전환) 조회를 하나 더
+    // 시작하지 않는다 — 둘 다 끝나면 카메라가 두 번 날아간다.
+    private var initialLocationJob: Job? = null
+    // 사용자가 지도를 직접 움직이게 한 횟수(검색 확정·지역 선택·이 지역에서 다시 검색·자동완성 선택).
+    // 위치를 기다리는 사이에 늘었으면 뒤늦게 내 위치로 날아가지 않는다.
+    private var userMoves = 0
 
     /**
      * 이 지도가 특정 장소를 비추기 위해 push 된 것인지. 화면은 이 경우 첫 진입 Follow(내 위치 추적)를
@@ -319,13 +327,18 @@ class MapViewModel @Inject constructor(
      */
     fun moveToCurrentLocationOnce() {
         if (initialLocationHandled || focusRequested) return
-        viewModelScope.launch {
+        if (initialLocationJob?.isActive == true) return
+        val movesAtRequest = userMoves
+        initialLocationJob = viewModelScope.launch {
             val loc = locationProvider.lastLocation() ?: locationProvider.currentLocation() ?: return@launch
             _userLocation.value = loc
             // 위치 조회 중에 포커스 요청이 들어왔다면 카메라 이동을 양보한다.
             if (focusRequested) return@launch
             // 위치를 실제로 얻었을 때만 처리 완료로 표시 → 첫 시도에서 못 얻어도 다음 기회에 재시도.
             initialLocationHandled = true
+            // 기다리는 사이 사용자가 검색하거나 지역을 골랐으면 그 화면을 둔다 — 지금 내 위치로 날아가면
+            // 방금 띄운 검색 결과가 화면 밖으로 나간다. 내 위치는 위치 버튼으로 언제든 갈 수 있다.
+            if (userMoves != movesAtRequest) return@launch
             _events.send(MapEvent.MoveToLocation(loc))
         }
     }
@@ -356,6 +369,7 @@ class MapViewModel @Inject constructor(
         val hadMarkers = _uiState.value.searchMarkers != null
         val hadPendingSearch = searchJob?.isActive == true
         searchJob?.cancel()
+        savedStateHandle[KEY_SEARCH] = null
         _uiState.update {
             it.copy(
                 searchQuery = "",
@@ -381,6 +395,7 @@ class MapViewModel @Inject constructor(
     fun submitSearch(rawQuery: String, fitCamera: Boolean = true) {
         val query = rawQuery.trim()
         if (query.isBlank()) return
+        userMoves++
         fetchJob?.cancel()
         searchJob?.cancel()
         clusterJob?.cancel()
@@ -414,6 +429,7 @@ class MapViewModel @Inject constructor(
                                 searchMarkers = SearchMarkers(query, 0, truncated = false),
                             )
                         }
+                        savedStateHandle[KEY_SEARCH] = query
                     } else {
                         // 최초 확정이 0건이면 마커 모드에 들어가지 않는다 — 보던 마커를 지우고 "0곳 표시 중"을
                         // 띄우는 대신 자동완성의 "검색 결과가 없어요" 안내 + NoResults 스낵바만으로 충분하다
@@ -433,6 +449,8 @@ class MapViewModel @Inject constructor(
                         searchMarkers = SearchMarkers(query, shown.size, truncated),
                     )
                 }
+                // 마커 모드는 프로세스 재생성 뒤에도 이어진다(목록 탭이 검색어를 복원하는 것과 같게)
+                savedStateHandle[KEY_SEARCH] = query
                 if (fitCamera) _events.send(MapEvent.FitPlaces(shown))
             }.onFailure { e ->
                 if (e is CancellationException) throw e
@@ -473,7 +491,15 @@ class MapViewModel @Inject constructor(
             }
             _uiState.update { it.copy(isSeeding = false) }
             applyInitialFocus()
-            fetch()
+            restorePreview()
+            val savedSearch = savedStateHandle.get<String>(KEY_SEARCH)
+            if (savedSearch.isNullOrBlank() || _uiState.value.searchMarkers != null) {
+                fetch()
+            } else {
+                // 프로세스 재생성: 보던 검색 결과를 다시 뿌린다. 카메라는 화면이 복원하므로 맞추지 않는다.
+                _uiState.update { it.copy(searchQuery = savedSearch) }
+                submitSearch(savedSearch, fitCamera = false)
+            }
         }
     }
 
@@ -490,6 +516,14 @@ class MapViewModel @Inject constructor(
         lastCenterLng = place.lng
         lastZoom = FOCUS_ZOOM
         _events.send(MapEvent.FocusPlace(place))
+    }
+
+    /** 프로세스 재생성 전에 열려 있던 미리보기 시트를 다시 연다. 그 사이 다른 시트가 열렸으면 두지 않는다. */
+    private suspend fun restorePreview() {
+        val id = savedStateHandle.get<String>(KEY_PREVIEW) ?: return
+        if (_previewPlace.value != null) return
+        val place = runCatching { repository.getPlace(id) }.getOrNull()
+        if (place == null) savedStateHandle[KEY_PREVIEW] = null else _previewPlace.compareAndSet(null, place)
     }
 
     /** 준비 실패 안내의 "다시 시도" — 공간 확보 후 재시도하면 Room 이 에셋 복사를 다시 시도한다 */
@@ -582,6 +616,7 @@ class MapViewModel @Inject constructor(
      * 검색 마커 모드였다면 해제한다(고정 결과 집합 위에서 지역 이동은 뜻이 없다).
      */
     fun selectRegion(region: Region) {
+        userMoves++
         viewModelScope.launch {
             val bounds = runCatching { repository.getRegionBounds(region) }
                 .onFailure { e ->
@@ -602,6 +637,7 @@ class MapViewModel @Inject constructor(
 
     /** "이 지역에서 다시 검색" — 현재 카메라 위치 기준으로 데이터 재조회 */
     fun researchHere(centerLat: Double, centerLng: Double, zoom: Double) {
+        userMoves++
         rememberCamera(centerLat, centerLng, zoom)
         fetch()
     }
@@ -836,6 +872,8 @@ class MapViewModel @Inject constructor(
         private const val KEY_OPEN_NOW = "map_open_now"
         private const val KEY_INITIAL_LOCATION_HANDLED = "map_initial_location_handled"
         private const val KEY_CAMERA = "map_camera" // [lat, lng, zoom]
+        private const val KEY_SEARCH = "map_search" // 마커로 뿌려 둔 검색어
+        private const val KEY_PREVIEW = "map_preview" // 미리보기 시트의 장소 id
 
         /**
          * 이 줌 미만에선 개별 로우 대신 SQL 그리드 집계로 개요를 그린다.

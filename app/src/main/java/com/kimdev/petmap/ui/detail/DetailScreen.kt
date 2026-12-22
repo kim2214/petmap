@@ -111,13 +111,13 @@ import com.kimdev.petmap.domain.model.PlaceCategory
 import com.kimdev.petmap.R
 import com.kimdev.petmap.domain.util.OpeningHours
 import com.kimdev.petmap.ui.common.rememberIsOpenNow
+import com.kimdev.petmap.ui.common.rememberTodayIndex
 import com.kimdev.petmap.ui.components.FavoriteIconButton
 import com.kimdev.petmap.ui.components.color
 import com.kimdev.petmap.ui.components.icon
 import com.kimdev.petmap.ui.components.labelRes
 import com.kimdev.petmap.ui.map.MarkerAnchor
 import com.kimdev.petmap.ui.map.rememberCategoryMarker
-import java.time.LocalDateTime
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -691,7 +691,7 @@ private fun InfoRow(
 @Composable
 private fun OperatingHoursRows(schedule: List<OpeningHours.DayHours>, tint: Color) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val today = remember { LocalDateTime.now().dayOfWeek.value - 1 } // 0=월 .. 6=일
+    val today = rememberTodayIndex() // 0=월 .. 6=일
     val dayLabels = stringArrayResource(R.array.weekday_labels)
     val toggleLabel = stringResource(
         if (expanded) R.string.hours_collapse else R.string.hours_expand

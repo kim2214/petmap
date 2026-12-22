@@ -40,4 +40,10 @@ class GeoTest {
         assertEquals("2.3km", formatDistance(2340.0))
         assertEquals("12.3km", formatDistance(12345.0))
     }
+
+    @Test fun `반올림하면 1000m 가 되는 거리는 km 로 표기`() {
+        assertEquals("999m", formatDistance(999.4))
+        assertEquals("1.0km", formatDistance(999.5))
+        assertEquals("1.0km", formatDistance(999.99))
+    }
 }

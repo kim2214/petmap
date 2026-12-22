@@ -100,12 +100,16 @@ def main():
         if not src:
             src = os.path.join(data_dir, f"{dataset}_source.csv")
             print(f"다운로드: {dataset}")
-            lo.download(src, dataset)
+            lo.download_checked(src, dataset, lo.ALLOW_SHRINK in sys.argv)
         source = lo.read_source(src)
         located = {}
         if cache is not None:
             fill = (lambda qs: 0) if cache_only else (lambda qs: geo.fill_cache(qs, cache, cache_path))
-            located, _, _ = lo.locate_missing(source, cache, fill)
+            located, _, undecided = lo.locate_missing(source, cache, fill)
+            if undecided:
+                # 멈추지는 않는다(변환 단계 fetch_hospitals.py 가 같은 캐시로 먼저 멈춘다) — 다만 알린다
+                print(f"  ! {dataset}: 좌표를 정하지 못한 영업 중 사업장 {undecided}곳 — "
+                      "같은 자리에 다시 연 곳이 폐업으로 잡힐 수 있다")
         found = closed_rows(source, category, located)
         print(f"  {dataset}: 폐업(근처 영업 기록 없음) {len(found)}건")
         rows.extend(found)

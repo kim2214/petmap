@@ -264,5 +264,67 @@ class NoGeocodingKeyTest(unittest.TestCase):
         self.assertEqual(self.run_main({self.ADDRESS: None}), [])
 
 
+class CacheOnlyTest(NoGeocodingKeyTest):
+    """--cache-only(refresh_data.py --offline): 캐시에 없는 주소가 남으면 키가 없을 때처럼 멈춘다."""
+
+    def run_main(self, cache, *flags):
+        return super().run_main(cache, "--cache-only", *flags)
+
+    def test_address_missing_from_cache_stops_instead_of_dropping_the_place(self):
+        with self.assertRaises(SystemExit) as stop:
+            self.run_main(None)
+        self.assertIn("--cache-only", str(stop.exception))
+
+
+class DownloadCheckedTest(unittest.TestCase):
+    """단독 실행의 내려받기: 잘린 파일이 직전 원본을 덮지 않는다."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "animal_hospitals_source.csv")
+
+    def write(self, path, rows, headers=f.SOURCE_HEADERS):
+        with open(path, "w", encoding="cp949", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(headers)
+            w.writerows([[f"v{i}"] * len(headers) for i in range(rows)])
+
+    def download(self, rows, headers=f.SOURCE_HEADERS, **kw):
+        import unittest.mock
+        with unittest.mock.patch.object(f, "download", lambda path, dataset: self.write(path, rows, headers)):
+            f.download_checked(self.path, "animal_hospitals", **kw)
+
+    def rows(self):
+        return len(f.read_source(self.path))
+
+    def test_first_download_is_installed(self):
+        self.download(1000)
+        self.assertEqual(self.rows(), 1000)
+        self.assertFalse(os.path.exists(self.path + ".tmp"))
+
+    def test_truncated_download_keeps_the_previous_source(self):
+        self.write(self.path, 1000)
+        with self.assertRaises(SystemExit) as stop:
+            self.download(600)
+        self.assertIn("잘린", str(stop.exception))
+        self.assertIn(f.ALLOW_SHRINK, str(stop.exception))
+        self.assertEqual(self.rows(), 1000)
+
+    def test_allow_shrink_installs_it_knowingly(self):
+        self.write(self.path, 1000)
+        self.download(600, allow_shrink=True)
+        self.assertEqual(self.rows(), 600)
+
+    def test_changed_format_cannot_be_forced(self):
+        self.write(self.path, 1000)
+        headers = [h if h != "전화번호" else "소재지전화" for h in f.SOURCE_HEADERS]
+        with self.assertRaises(SystemExit):
+            self.download(1000, headers, allow_shrink=True)
+        self.assertEqual(self.rows(), 1000)
+        self.assertIn("전화번호", f.read_source(self.path)[0])
+
+
 if __name__ == "__main__":
     unittest.main()

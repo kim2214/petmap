@@ -234,6 +234,40 @@ class ReadExcelRowsTest(unittest.TestCase):
                          [0, 4, 25, 26, 27, None, None, None])
 
 
+class DownloadExcelCheckedTest(unittest.TestCase):
+    """내려받은 엑셀이 읽히지 않으면 직전 원본을 그대로 둔다."""
+    ROW = [("A2", "1", False), ("B2", "멍카페", False), ("C2", "휴게음식점", False),
+           ("D2", "서울", False), ("E2", "서울특별시 중구 세종대로 1", False)]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "restaurants_source.xlsx")
+        write_xlsx(self.path, [ReadExcelRowsTest.HEADER, self.ROW])
+
+    def test_good_download_replaces_the_source(self):
+        second = [(ref.replace("2", "3"), v, sh) for ref, v, sh in self.ROW]
+        with mock.patch.object(fr, "download_excel",
+                               lambda path: write_xlsx(path, [ReadExcelRowsTest.HEADER, self.ROW, second])):
+            fr.download_excel_checked(self.path)
+        self.assertEqual(len(fr.read_excel_rows(self.path)), 2)
+        self.assertFalse(os.path.exists(self.path + ".tmp"))
+
+    def test_truncated_download_keeps_the_previous_source(self):
+        def truncated(path):
+            with open(path, "wb") as fh:
+                fh.write(b"PK\x03\x04 cut off")
+        with mock.patch.object(fr, "download_excel", truncated), self.assertRaises(SystemExit):
+            fr.download_excel_checked(self.path)
+        self.assertEqual(len(fr.read_excel_rows(self.path)), 1)
+
+    def test_empty_list_keeps_the_previous_source(self):
+        with mock.patch.object(fr, "download_excel", lambda path: write_xlsx(path, [ReadExcelRowsTest.HEADER])), \
+                self.assertRaises(SystemExit):
+            fr.download_excel_checked(self.path)
+        self.assertEqual(len(fr.read_excel_rows(self.path)), 1)
+
+
 class TransientStopTest(unittest.TestCase):
     def test_nothing_undecided_continues(self):
         self.assertIsNone(fr.transient_stop(0, "음식점", allow=False))

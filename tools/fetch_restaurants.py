@@ -66,6 +66,19 @@ def download_excel(path):
         fh.write(res.read())
 
 
+def download_excel_checked(path):
+    """임시 파일로 받아 읽히는지 본 뒤에만 [path] 를 바꾼다 — 잘린 다운로드가 직전 원본을 덮지 않게."""
+    tmp = path + ".tmp"
+    download_excel(tmp)
+    try:
+        ok = bool(read_excel_rows(tmp))
+    except Exception as e:  # 깨진 zip·xml
+        raise SystemExit(f"중단: 받은 엑셀을 읽을 수 없다({e}) — 받은 파일: {tmp} (직전 원본은 그대로)")
+    if not ok:
+        raise SystemExit(f"중단: 받은 엑셀에 업소가 없다 — 받은 파일: {tmp} (직전 원본은 그대로)")
+    os.replace(tmp, path)
+
+
 def column_index(ref):
     """셀 참조("C5")의 열을 0부터 센 번호로. 참조가 없으면 None."""
     m = re.match(r"([A-Z]+)\d+$", ref or "")
@@ -341,7 +354,7 @@ def main():
 
     if "--xlsx" not in opts or not os.path.exists(xlsx_path):
         print(f"식품안전나라 업소 현황 다운로드 → {xlsx_path}")
-        download_excel(xlsx_path)
+        download_excel_checked(xlsx_path)
     rows = read_excel_rows(xlsx_path)
     print(f"  업소 {len(rows)}건 (업종: " + ", ".join(
         f"{t} {n}" for t, n in sorted(__import__('collections').Counter(r['type'] for r in rows).items())) + ")")

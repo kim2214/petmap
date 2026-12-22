@@ -549,4 +549,40 @@ class OpeningHoursTest {
         assertEquals(true, OpeningHours.isOpenNow(ot, null, at(27, 12)))   // 6월 목
         assertEquals(true, OpeningHours.isOpenNow(ot, null, at(28, 18, 30)))
     }
+
+    @Test fun `괄호로 덧붙인 요일의 닫는 시각 - 같은 시각에 열어 그 시각에 닫는다`() {
+        val ot = "월~금 09:00~19:00(토 17:00)"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(29, 11)))    // 토 11시
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(29, 18)))   // 토 18시
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(28, 18)))    // 금 18시는 그대로
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(30, 11)))   // 일
+        assertEquals("09:00~17:00", OpeningHours.weeklySchedule(ot, null)!![5].hours)
+
+        val fri = "월~목, 토 09:00~19:00(금 21:00)"
+        assertEquals(true, OpeningHours.isOpenNow(fri, null, at(28, 20)))   // 금 20시
+        assertEquals(false, OpeningHours.isOpenNow(fri, null, at(27, 20)))  // 목 20시
+        assertEquals(true, OpeningHours.isOpenNow(fri, null, at(29, 10)))   // 토
+    }
+
+    @Test fun `끝에 붙은 쉼표·겹친 쉼표는 구간이 아니다 - 쉬는 날은 정보 없음이 아니라 종료`() {
+        val ot = "월~금 09:00~18:00, 토 09:00~13:00,"
+        assertEquals(false, OpeningHours.isOpenNow(ot, null, at(30, 11)))   // 일
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(29, 11)))    // 토
+        assertNull(OpeningHours.weeklySchedule(ot, null)!![6].hours)
+
+        val doubled = "토 09:00~15:00,, 월 09:00~19:00,"
+        assertEquals(false, OpeningHours.isOpenNow(doubled, null, at(30, 11)))
+        assertEquals(true, OpeningHours.isOpenNow(doubled, null, at(24, 11)))
+    }
+
+    @Test fun `낱말 속 요일 글자는 요일이 아니다 - 일반진료는 매일`() {
+        val ot = "일반진료 10:00~20:00"
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(24, 11)))    // 월
+        assertEquals(true, OpeningHours.isOpenNow(ot, null, at(30, 11)))    // 일
+        // 붙여 쓴 요일·"요일" 접미는 그대로 요일이다
+        assertEquals(false, OpeningHours.isOpenNow("월수금 10:00~20:00", null, at(25, 11)))   // 화
+        assertEquals(true, OpeningHours.isOpenNow("월수금 10:00~20:00", null, at(26, 11)))    // 수
+        assertEquals(true, OpeningHours.isOpenNow("토요일 10:00~20:00", null, at(29, 11)))
+        assertEquals(false, OpeningHours.isOpenNow("토요일 10:00~20:00", null, at(30, 11)))
+    }
 }

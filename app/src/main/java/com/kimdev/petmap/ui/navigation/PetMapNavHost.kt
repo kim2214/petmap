@@ -100,8 +100,9 @@ fun PetMapNavHost(
         }
         composable(Routes.SETTINGS) {
             SettingsScreen(
-                onOpenLicenses = { navController.navigate(Routes.LICENSES) },
-                onReplayOnboarding = { navController.navigate(Routes.ONBOARDING) },
+                // launchSingleTop: 화면이 바뀌는 사이의 두 번째 탭이 같은 화면을 한 장 더 쌓지 않게 한다
+                onOpenLicenses = { navController.navigate(Routes.LICENSES) { launchSingleTop = true } },
+                onReplayOnboarding = { navController.navigate(Routes.ONBOARDING) { launchSingleTop = true } },
             )
         }
         composable(Routes.LICENSES) {

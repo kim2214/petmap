@@ -326,8 +326,8 @@ def format_phone(raw, area=None):
     return f"{d[:prefix]}-{rest[:-4]}-{rest[-4:]}"
 
 
-def no_key_stop(undecided, what, allow):
-    """지오코딩 키가 없어 캐시만 썼는데 캐시에 답이 없는 주소가 남았을 때 멈출 메시지(계속해도 되면 None).
+def no_key_stop(undecided, what, allow, why="지오코딩 키가 없고"):
+    """캐시만 썼는데(지오코딩 키 없음·--cache-only) 캐시에 답이 없는 주소가 남았을 때 멈출 메시지(계속해도 되면 None).
 
     그대로 CSV 를 쓰면 좌표 없는 영업 중 사업장이 통째로 빠진다 — 이미 앱에 있던 수백 곳이 사라지지만
     refresh_data.py 의 감소 가드(전체 2%·카테고리 5%)에는 걸리지 않는 규모다.
@@ -335,9 +335,9 @@ def no_key_stop(undecided, what, allow):
     if not undecided:
         return None
     if allow:
-        print(f"  ! {what} {undecided}곳은 지오코딩 키가 없어 좌표를 정하지 못해 빠진다")
+        print(f"  ! {what} {undecided}곳은 좌표 캐시에 없어 좌표를 정하지 못해 빠진다")
         return None
-    return (f"중단: {what} {undecided}곳의 좌표를 정할 수 없다 — 지오코딩 키가 없고 좌표 캐시에도 없는 주소다. "
+    return (f"중단: {what} {undecided}곳의 좌표를 정할 수 없다 — {why} 좌표 캐시에도 없는 주소다. "
             "출력 파일은 그대로 둔다.\n"
             "  local.properties 에 지오코딩 키를 넣고 다시 실행할 것(fetch_restaurants.py 참고). "
             "빼고 진행하려면 --allow-transient, 좌표 없는 곳을 모두 빼려면 --no-geocode")
@@ -394,6 +394,40 @@ def download(path, dataset=DATASET):
         f.write(resp.read())
 
 
+MAX_SOURCE_DROP = 0.02     # 원본 행 수가 직전 원본보다 이만큼 넘게 줄면 잘린 다운로드로 본다
+SOURCE_HEADERS = ("관리번호", "사업장명", "영업상태명", "폐업일자", "도로명주소", "지번주소", "전화번호",
+                  "좌표정보(X)", "좌표정보(Y)", "최종수정시점")
+ALLOW_SHRINK = "--allow-shrink"
+
+
+def source_problem(new_path, old_path):
+    """새로 받은 인허가 원본을 써도 되는지 본다. → (문제 문구 | None, --force 로 넘길 수 있는지)"""
+    rows = read_source(new_path)
+    missing = [h for h in SOURCE_HEADERS if not rows or h not in rows[0]]
+    if missing:
+        return f"필요한 열이 없다({', '.join(missing)}) — 원본 형식이 바뀐 듯", False
+    if os.path.exists(old_path):
+        before = len(read_source(old_path))
+        if before and (before - len(rows)) / before > MAX_SOURCE_DROP:
+            return f"행이 {before:,} → {len(rows):,}건으로 줄었다 — 다운로드가 잘린 듯", True
+    return None, False
+
+
+def download_checked(path, dataset=DATASET, allow_shrink=False):
+    """원본을 임시 파일로 받아 형식·행 수를 확인한 뒤에만 [path] 를 바꾼다.
+
+    곧바로 덮어쓰면 잘린 다운로드가 그대로 쓰이고, 그 파일이 다음 갱신(refresh_data.py)의 "직전 원본"이 되어
+    줄어든 것도 드러나지 않는다.
+    """
+    tmp = path + ".tmp"
+    download(tmp, dataset)
+    problem, forceable = source_problem(tmp, path)
+    if problem and not (forceable and allow_shrink):
+        raise SystemExit(f"중단: 인허가 {dataset} 원본 — {problem}\n  받은 파일: {tmp} (직전 원본은 그대로)"
+                         + (f"\n  맞다면 {ALLOW_SHRINK} 로 다시 실행" if forceable else ""))
+    os.replace(tmp, path)
+
+
 def main():
     args = dict(a.split("=", 1) for a in sys.argv[1:] if a.startswith("--") and "=" in a)
     dataset = args.get("--dataset", DATASET)
@@ -406,7 +440,7 @@ def main():
     if not src:
         src = os.path.join(os.path.dirname(out_path) or ".", f"{dataset}_source.csv")
         print(f"다운로드: {LOCALDATA}/download/{dataset}/info")
-        download(src, dataset)
+        download_checked(src, dataset, ALLOW_SHRINK in sys.argv)
     source = read_source(src)
     located, missing = {}, 0
     if "--no-geocode" not in sys.argv:
@@ -414,7 +448,11 @@ def main():
         cache_path = args.get("--cache", os.path.join(os.path.dirname(out_path) or ".", "geocode_cache.json"))
         allow = geo.ALLOW_TRANSIENT in sys.argv
         if "--cache-only" in sys.argv:
-            located, missing, _ = locate_missing(source, geo.load_cache(cache_path), lambda qs: 0)
+            # 캐시에 없는 주소가 남으면 키가 없을 때와 같다 — 조용히 넘어가면 좌표 없는 영업 중 사업장이 빠진다
+            located, missing, undecided = locate_missing(source, geo.load_cache(cache_path), lambda qs: 0)
+            stop = no_key_stop(undecided, kind, allow, why="새로 묻지 않는데(--cache-only)")
+            if stop:
+                raise SystemExit(stop)
         elif geo.has_geocoding_key():
             cache = geo.load_cache(cache_path)
             located, missing, undecided = locate_missing(

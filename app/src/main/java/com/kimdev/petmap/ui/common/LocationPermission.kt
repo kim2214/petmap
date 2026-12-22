@@ -51,6 +51,12 @@ class LocationPermissionController internal constructor(
     private var mayBePermanentlyDenied = false
 
     /**
+     * 시스템 요청이 나가 결과를 기다리는 중. 창이 뜨기 전에 버튼을 한 번 더 누르면 겹친 요청이 되는데, 시스템은
+     * 겹친 요청에 곧바로 "거부"를 돌려준다 — 그걸 영구 거부로 읽어 진짜 시스템 창 뒤에 설정 안내를 띄우게 된다.
+     */
+    private var inFlight = false
+
+    /**
      * 사용자가 위치 기능을 명시적으로 눌렀을 때. 이미 허용됐으면 아무것도 하지 않는다
      * (호출 측이 granted 를 먼저 보고 기능을 실행한다).
      *
@@ -64,8 +70,10 @@ class LocationPermissionController internal constructor(
      */
     fun request(): Boolean {
         if (granted) return false
+        if (inFlight) return true // 이미 묻는 중 — 그 결과가 온다
         mayBePermanentlyDenied = requestedOnce() && !permissions.shouldShowRationale
         markRequested()
+        inFlight = true
         permissions.launchMultiplePermissionRequest()
         return true
     }
@@ -75,6 +83,7 @@ class LocationPermissionController internal constructor(
      * 설정 안내를 띄운다. 방금 창에서 직접 거부한 경우(첫 거부는 설명 가능으로 바뀐다)나 첫 요청에는 띄우지 않는다.
      */
     internal fun onResult(granted: Boolean) {
+        inFlight = false
         val suspected = mayBePermanentlyDenied
         mayBePermanentlyDenied = false
         if (!granted && suspected && !permissions.shouldShowRationale) showSettingsDialog()
@@ -94,6 +103,7 @@ class LocationPermissionController internal constructor(
     fun requestOnFirstEntry(): Boolean {
         if (granted || requestedOnce()) return false
         markRequested()
+        inFlight = true
         permissions.launchMultiplePermissionRequest()
         return true
     }

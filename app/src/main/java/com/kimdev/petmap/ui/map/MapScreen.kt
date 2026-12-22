@@ -457,7 +457,9 @@ fun MapScreen(
                     shadowElevation = 4.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp),
+                        .padding(top = 6.dp)
+                        // 자동완성 칩이 이 카드로 바뀌는 것을 화면 낭독기가 알리게 한다
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                 ) {
                     androidx.compose.foundation.layout.Row(
                         verticalAlignment = Alignment.CenterVertically,
